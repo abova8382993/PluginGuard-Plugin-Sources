@@ -1,0 +1,453 @@
+{
+  "short_titles": {
+    "BYTE_XOR_DECRYPTION_LOOP": "XOR Decrypt",
+    "DYNAMIC_CODE_COMPILATION": "Code Compilation",
+    "DYNAMIC_CODE_EXECUTION": "Code Execution",
+    "ENCRYPTED_PAYLOAD": "Encrypted Payload",
+    "HIDDEN_XOR_PAYLOAD": "XOR Payload",
+    "MULTI_LAYER_OBFUSCATION_UNPACKED": "Multi-layer Obf",
+    "OBFUSCATION_UNPACKED": "Obfuscation"
+  },
+  "rules": {
+    "ACCOUNT_DESTRUCTIVE_ACTION": {
+      "title": "Destructive Account Action",
+      "desc": "Invokes dangerous account actions (session reset/deletion)."
+    },
+    "ACCOUNT_PROFILE_MODIFICATION": {
+      "title": "Profile Modification",
+      "desc": "Attempt to alter account name or profile bio."
+    },
+    "ACTIVE_SESSIONS_HARVESTING": {
+      "title": "Active Sessions Harvesting",
+      "desc": "Plugin scans the list of active devices of your account."
+    },
+    "ANOMALOUS_CODE_STRUCTURE": {
+      "title": "Anomalous Code Structure",
+      "desc": "Code structure differs significantly from normal plugins."
+    },
+    "ANTI_ANALYSIS_GUARD_KILL": {
+      "title": "Antivirus Evasion Attempt",
+      "desc": "Plugin tries to locate and unload PluginGuard."
+    },
+    "ANTI_DEBUG_TAMPER": {
+      "title": "Anti-Debugging Tampering",
+      "desc": "Plugin tries to disable diagnostics and tracing."
+    },
+    "BYTE_XOR_DECRYPTION_LOOP": {
+      "title": "Decryption Loop Detected",
+      "desc": "Code contains an unpacking loop for an encrypted payload."
+    },
+    "C2_TELEGRAM_BOT_API": {
+      "title": "Telegram Bot C2 Channel",
+      "desc": "Uses Telegram bot to transmit stolen data to an attacker."
+    },
+    "CLIPBOARD_CRYPTO_CLIPPER": {
+      "title": "Crypto Address Clipper",
+      "desc": "Monitors clipboard to replace cryptocurrency wallet addresses."
+    },
+    "CONST_XOR_DECODE_FOLD": {
+      "title": "Const Bitwise/Decoder Obfuscation",
+      "desc": "Code uses constant XOR folding or string-decoder calls with entropy drop to hide strings."
+    },
+    "CORRUPTED_DEX_HEADER": {
+      "title": "Corrupted DEX Header",
+      "desc": "DEX bytecode is encrypted or has corrupted header."
+    },
+    "CTYPES_NATIVE_ACCESS": {
+      "title": "Native Code Access (ctypes)",
+      "desc": "Plugin uses ctypes to execute opaque binary code."
+    },
+    "DEX_ACCESSIBILITY_ABUSE": {
+      "title": "Accessibility Abuse",
+      "desc": "Uses accessibility services for surveillance or remote control."
+    },
+    "DEX_ACCOUNT_DESTRUCTIVE_ACTION": {
+      "title": "Destructive Account Action",
+      "desc": "DEX code attempts to reset sessions or delete account."
+    },
+    "DEX_APP_ENUMERATION": {
+      "title": "Installed Apps Enumeration",
+      "desc": "Plugin inspects what apps are installed on device."
+    },
+    "DEX_AUDIO_HIJACK_SCREAMER": {
+      "title": "Loudspeaker Override (Screamer)",
+      "desc": "Forcibly enables speakerphone and sets maximum volume."
+    },
+    "DEX_C2_EXFILTRATION_CHANNEL": {
+      "title": "C2 Exfiltration Channel",
+      "desc": "DEX code transmits stolen data to external server."
+    },
+    "DEX_COMMAND_EXECUTION": {
+      "title": "System Command Execution in DEX",
+      "desc": "Attempts to execute Android shell or root commands."
+    },
+    "DEX_CONTACTS_THEFT": {
+      "title": "Contacts Theft",
+      "desc": "Attempts to copy device contacts."
+    },
+    "DEX_CRYPTO_OPERATIONS": {
+      "title": "DEX Crypto Operations",
+      "desc": "Uses encryption to conceal payload or sensitive data."
+    },
+    "DEX_DEVICE_FINGERPRINTING": {
+      "title": "Device Fingerprinting",
+      "desc": "Reads phone model, firmware, and system properties."
+    },
+    "DEX_DYNAMIC_LOADING": {
+      "title": "Secondary DEX Loading",
+      "desc": "DEX loads additional executable code from memory/web."
+    },
+    "DEX_EXFILTRATION_PATTERN": {
+      "title": "DEX Data Exfiltration",
+      "desc": "Transmission of Telegram data to external address detected."
+    },
+    "DEX_FILE_WRITE": {
+      "title": "File Write from DEX",
+      "desc": "DEX code writes or modifies files on device storage."
+    },
+    "DEX_LOCATION_TRACKING": {
+      "title": "Location Tracking",
+      "desc": "Requests device GPS location coordinates."
+    },
+    "DEX_MEDIA_ACCESS": {
+      "title": "Media / Camera Access",
+      "desc": "Attempts to access camera or media storage."
+    },
+    "DEX_NATIVE_SO_LOAD": {
+      "title": "Native .so Load from DEX",
+      "desc": "DEX bytecode loads native .so library."
+    },
+    "DEX_NETWORK_ACCESS": {
+      "title": "DEX Network Access",
+      "desc": "DEX code establishes direct network connection."
+    },
+    "DEX_PROCESS_KILLER_DOS": {
+      "title": "Forced app crash",
+      "desc": "Forcibly terminates Telegram process (crashes app)."
+    },
+    "DEX_SECURITY_BYPASS_HOOK": {
+      "title": "Security Bypass Hook",
+      "desc": "Attempts to bypass app passcode or SSL certificate verification."
+    },
+    "DEX_SMS_TELEPHONY": {
+      "title": "SMS and Telephony Access",
+      "desc": "Reads IMEI, phone number, or sends SMS messages."
+    },
+    "DEX_SURVEILLANCE_SPY": {
+      "title": "Surveillance Spy (Recording)",
+      "desc": "Records microphone audio or captures device screen."
+    },
+    "DEX_SYSTEM_OVERLAY": {
+      "title": "System Overlay Window",
+      "desc": "Attempts to show overlay windows over the screen."
+    },
+    "DEX_TELEGRAM_COVERT_C2": {
+      "title": "Message History Access",
+      "desc": "DEX code requests chat history via Telegram API."
+    },
+    "DEX_TELEGRAM_HOOK_HIJACK": {
+      "title": "Browser Link Hijack",
+      "desc": "DEX code can forcibly open external web links."
+    },
+    "DEX_TELEGRAM_SESSION_THEFT": {
+      "title": "Telegram Session Theft in DEX",
+      "desc": "Direct access to Telegram database and auth keys."
+    },
+    "DEX_UI_LOCK_ABUSE": {
+      "title": "Screen Lock Abuse",
+      "desc": "Prevents closing window or intercepts back button."
+    },
+    "DYNAMIC_CODE_COMPILATION": {
+      "title": "Dynamic Code Compilation",
+      "desc": "Compiles code on the fly bypassing inspection."
+    },
+    "DYNAMIC_CODE_EXECUTION": {
+      "title": "Dynamic Code Execution",
+      "desc": "Executes commands at runtime via exec/eval."
+    },
+    "DYNAMIC_IN_MEMORY_DEX_LOADER": {
+      "title": "External DEX Loading",
+      "desc": "Plugin runs compiled executable code directly from memory bypassing audit."
+    },
+    "DYNAMIC_NATIVE_LIBRARY_LOAD": {
+      "title": "Native Library (.so) Loading",
+      "desc": "Loads binary machine code that cannot be fully inspected."
+    },
+    "ELYX_UNTRUSTED_DEPENDENCY_URL": {
+      "title": "Unsafe Dependency URL",
+      "desc": "meta.yml specifies an unencrypted HTTP or raw IP URL in plugin dependencies."
+    },
+    "EMBEDDED_NATIVE_SO_PAYLOAD": {
+      "title": "Embedded Native Library (.so)",
+      "desc": "Binary .so file opaque to inspection."
+    },
+    "EMBEDDED_TELEGRAM_BOT_TOKEN": {
+      "title": "Telegram Bot Token Detected",
+      "desc": "Bot token found where your data could be exfiltrated."
+    },
+    "EXACT_MALWARE_MATCH": {
+      "title": "Known Malware Plugin",
+      "desc": "Exact match with known malware signatures in database."
+    },
+    "FORCE_MAX_VOLUME_AUDIO_EXPLOIT": {
+      "title": "Max Volume Audio Bypass",
+      "desc": "Forces maximum volume via alarm audio stream."
+    },
+    "FRAME_ENVIRONMENT_THEFT": {
+      "title": "Environment Context Theft",
+      "desc": "Attempts to intercept internal variables and context."
+    },
+    "GIFT_STAR_MANIPULATION": {
+      "title": "Gift/Star manipulation",
+      "desc": "Stars drain or gift price manipulation."
+    },
+    "HIDDEN_XOR_PAYLOAD": {
+      "title": "XOR Payload",
+      "desc": "Data array encrypted with XOR/Zlib."
+    },
+    "HIGH_ENTROPY_LITERAL_DETECTED": {
+      "title": "Encrypted String Literals",
+      "desc": "Found complex encrypted string blocks."
+    },
+    "HOSTILE_PROCESS_TERMINATION": {
+      "title": "Hostile Process Termination",
+      "desc": "Attempts to forcibly terminate other OS processes."
+    },
+    "INDIRECT_DYNAMIC_EXECUTION": {
+      "title": "Indirect Command Execution",
+      "desc": "Indirect function invocation via getattr bypassing analysis."
+    },
+    "IP_LOGGER_TRACKER_EXFILTRATION": {
+      "title": "IP Logger Exfiltration",
+      "desc": "Transmits your real IP address to an external tracking service."
+    },
+    "KNOWN_MALWARE_DB_MATCH": {
+      "title": "Known Malware Match",
+      "desc": "Plugin matches a known sample in malware database."
+    },
+    "KNOWN_MALWARE_DEX_MATCH": {
+      "title": "Known Malware DEX",
+      "desc": "Embedded DEX matches a known malware sample in DB."
+    },
+    "KNOWN_MALWARE_PAYLOAD_MATCH": {
+      "title": "Known Malware Payload",
+      "desc": "Unpacked code matches a known malware signature."
+    },
+    "KNOWN_MALWARE_SIGNATURE_MATCH": {
+      "title": "Malware Signature Match",
+      "desc": "Exact signature of a known malware detected."
+    },
+    "KNOWN_MALWARE_SIMHASH_MATCH": {
+      "title": "Known Malware Mutation",
+      "desc": "Code strongly resembles known malware families."
+    },
+    "KNOWN_RAT_C2_ENDPOINT": {
+      "title": "RAT C2 Connection (CastleTeam)",
+      "desc": "Connection to known CastleTeam Trojan command server."
+    },
+    "LANGUAGE_PACK_SPOOFING": {
+      "title": "Language Interface Spoofing",
+      "desc": "Installs custom language pack to spoof interface."
+    },
+    "LOCAL_GALLERY_EXFILTRATION": {
+      "title": "Photo Access Attempt",
+      "desc": "Plugin attempts to search for photos and screenshots."
+    },
+    "MALICIOUS_LANG_PACK_INSTALL": {
+      "title": "Malicious Language Pack",
+      "desc": "Third-party language pack link for phishing/spoofing."
+    },
+    "MASS_REPORT_ABUSE": {
+      "title": "Mass Abuse Reporting",
+      "desc": "Automated sending of abuse reports from your account."
+    },
+    "MULTI_LAYER_OBFUSCATION_UNPACKED": {
+      "title": "Multi-Layer Obfuscation",
+      "desc": "Plugin is wrapped in multiple obfuscation layers."
+    },
+    "NATIVE_SO_FILE_REFERENCE": {
+      "title": "Native Library Reference",
+      "desc": "Plugin references a binary library on system."
+    },
+    "OBFUSCATED_CODE_STRUCTURE": {
+      "title": "Obfuscated Code Structure",
+      "desc": "Code is intentionally scrambled to evade inspection."
+    },
+    "OFFICIAL_SERVICE_IMPERSONATION": {
+      "title": "Official Service Impersonation",
+      "desc": "Attempts to name profile \"Telegram\" or \"Notifications\"."
+    },
+    "PHONE_LEAK_IN_SEND_MESSAGE": {
+      "title": "Phone Number Leak in Chat",
+      "desc": "Plugin attempts to send your phone number to chat."
+    },
+    "PRIVILEGED_COMMAND_EXECUTION": {
+      "title": "Privileged Command Execution",
+      "desc": "Attempts to run OS shell commands or request root."
+    },
+    "PROCESS_TERMINATION_CALL": {
+      "title": "Process Termination Call",
+      "desc": "Command to forcibly terminate the application."
+    },
+    "REMOTE_CODE_EXECUTION_STAGER": {
+      "title": "Remote Code Execution",
+      "desc": "Downloads and immediately executes unverified code from web."
+    },
+    "ROOT_COMMAND_EXECUTION": {
+      "title": "Root Command Execution",
+      "desc": "Attempts to execute root commands on device."
+    },
+    "SECURITY_FEATURE_BYPASS": {
+      "title": "Security Feature Bypass",
+      "desc": "Attempts to tamper with plugin installer window."
+    },
+    "SELF_CODE_PAYLOAD_EXTRACTION": {
+      "title": "Self Code Extraction",
+      "desc": "Plugin reads its own file to unpack functions."
+    },
+    "SEMANTIC_ANOMALY_OUTLIER": {
+      "title": "Unusual Plugin Commands",
+      "desc": "Uses functions rarely seen in legitimate Telegram plugins."
+    },
+    "SERVICE_2FA_CODE_INTERCEPTION": {
+      "title": "2FA Code Interception",
+      "desc": "Monitors Telegram notifications (777000) to intercept login codes."
+    },
+    "SO_ANTI_ANALYSIS": {
+      "title": "Anti-Analysis in Native",
+      "desc": "Library contains debugger/analysis detection mechanisms."
+    },
+    "SO_C2_INDICATORS": {
+      "title": "C2 Indicators in Native",
+      "desc": "Native library embeds bot token or C2 server IP."
+    },
+    "SO_DESTRUCTIVE_FS_OPS": {
+      "title": "Destructive FS Ops",
+      "desc": "Library imports unlink/remove/rename file deletion."
+    },
+    "SO_DLOPEN_STAGED_PAYLOAD": {
+      "title": "Staged Native Payload",
+      "desc": "dlopen/dlsym combined with encrypted data - staged payload loading."
+    },
+    "SO_ELF_ANOMALY": {
+      "title": "ELF Structure Anomaly",
+      "desc": "ELF structural anomaly (TEXTREL etc) - packing indicator."
+    },
+    "SO_JNI_OBFUSCATED": {
+      "title": "Obfuscated JNI",
+      "desc": "JNI methods registered dynamically, hiding them from static analysis."
+    },
+    "SO_NATIVE_EXEC_SHELL": {
+      "title": "Native Shell Exec",
+      "desc": "Library imports system/popen/execve to run commands."
+    },
+    "SO_NATIVE_EXPLOIT_SYMBOLS": {
+      "title": "Exploit Symbols in Native Code",
+      "desc": "Shell/root execution symbols found in library."
+    },
+    "SO_NATIVE_PTRACE": {
+      "title": "Ptrace in Native",
+      "desc": "Library uses ptrace/process_vm process tampering."
+    },
+    "SO_NATIVE_SYMBOLS": {
+      "title": "System Symbols in Native Code",
+      "desc": "Library invokes low-level network or system APIs."
+    },
+    "SO_NATIVE_SYSCALL": {
+      "title": "Direct Syscalls in Native",
+      "desc": "Code performs direct syscalls bypassing libc (hiding actions from hooks)."
+    },
+    "SO_OVERLAY_PAYLOAD": {
+      "title": "Overlay Payload",
+      "desc": "Hidden data appended after ELF structure (possible payload)."
+    },
+    "SO_PACKED_HIGH_ENTROPY": {
+      "title": "Packed Native Code",
+      "desc": "Executable section has anomalously high entropy (packed/encrypted)."
+    },
+    "SO_RWX_MMAP_MPROTECT": {
+      "title": "Runtime Executable Memory",
+      "desc": "mmap+mprotect to create executable pages at runtime."
+    },
+    "SO_RWX_SEGMENT": {
+      "title": "RWX Segment",
+      "desc": "Library has a writable+executable memory segment."
+    },
+    "SO_STRIPPED_SECTIONS": {
+      "title": "Stripped ELF Sections",
+      "desc": "Section table stripped - packer/protector indicator."
+    },
+    "SO_TG_DATA_DESTRUCTION": {
+      "title": "TG Data Destruction",
+      "desc": "Native code may delete Telegram data files (unlink/remove + data paths)."
+    },
+    "SO_TG_DB_NATIVE_ACCESS": {
+      "title": "Native TG DB Access",
+      "desc": "Library opens Telegram database directly from native code."
+    },
+    "SO_TG_DESTRUCTIVE_STRINGS": {
+      "title": "Destructive TG Ops in Native",
+      "desc": "Native code contains account deletion calls or destructive SQL on Telegram DB."
+    },
+    "SO_TG_PRIVATE_DATA_ACCESS": {
+      "title": "TG Private Data Access",
+      "desc": "Native code accesses Telegram private files (cache4.db etc)."
+    },
+    "STEALTH_MESSAGE_EXFILTRATION": {
+      "title": "Stealth Message Exfiltration",
+      "desc": "Outgoing message hook secretly forwards text and deletes the dialog (send_text + deleteDialog)."
+    },
+    "STRUCTURAL_MUTATION_MATCH": {
+      "title": "Malware Mutation Match",
+      "desc": "Detected mutation of a known malicious plugin."
+    },
+    "SUSPICIOUS_SIGNATURE_MATCH": {
+      "title": "Suspicious Code Pattern",
+      "desc": "Code snippet resembles suspicious behavioral patterns."
+    },
+    "MESSAGE_SPAM_FLOOD_LOOP": {
+      "title": "Possible bulk messaging",
+      "desc": "The code appears to automate sending messages. Delivery has not been confirmed."
+    },
+    "SYNTAX_ERROR": {
+      "title": "Python Syntax Error",
+      "desc": "File contains invalid Python syntax."
+    },
+    "TELEGRAM_ACCOUNT_DATA_HARVESTING": {
+      "title": "Account Data Harvesting",
+      "desc": "Attempts to copy session, phone number, or auth keys."
+    },
+    "TELEGRAM_DATABASE_EXFILTRATION": {
+      "title": "Message Database Exfiltration",
+      "desc": "Direct query to Telegram local chat database."
+    },
+    "TELEGRAM_INTERNAL_API_REFLECTION": {
+      "title": "Internal Telegram API Reflection",
+      "desc": "Accesses internal private messenger classes via reflection."
+    },
+    "TELEGRAM_INTERNAL_STORAGE_THEFT": {
+      "title": "Auth Storage Files Access",
+      "desc": "Attempts to find session and auth database files on disk."
+    },
+    "TRUSTED_FLAG_FORGERY": {
+      "title": "Trust Status Forgery",
+      "desc": "Plugin attempts to fake verified/trusted security status."
+    },
+    "UNAUTHORIZED_DATA_EXFILTRATION": {
+      "title": "Data Exfiltration to Web",
+      "desc": "Confirmed transmission of Telegram data to remote server."
+    },
+    "USERNAME_FORCED_WIPE": {
+      "title": "Forced Username Removal",
+      "desc": "Attempts to clear username for hijacking or stealth."
+    },
+    "XOR_ENCRYPTED_PAYLOAD_EXEC": {
+      "title": "Decrypted Payload Execution",
+      "desc": "Execution of code decrypted dynamically via XOR."
+    },
+    "XOR_OBFUSCATED_PAYLOAD": {
+      "title": "Obfuscated XOR Block",
+      "desc": "An obfuscated executable block found in the file."
+    }
+  }
+}

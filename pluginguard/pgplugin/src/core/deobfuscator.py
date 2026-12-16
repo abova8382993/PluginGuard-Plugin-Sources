@@ -1,0 +1,915 @@
+import os
+import ast
+import re
+from collections import Counter
+import time
+import base64
+import zlib
+import bz2
+import lzma
+import marshal
+import math
+import struct
+import string
+import binascii
+import json
+import hashlib
+import types
+import urllib.request
+from typing import List, Dict, Any, Tuple, Optional
+from .ast_fold import ASTFold
+from .ast_walk import Transform, walk
+from .const_prop import ConstProp
+from .vec_fe import CopyVisitor
+from .ast_eval import ASTEval, MockBuiltins, MockInstance
+from .cache_db import _get_cache_dir, _save_debug_dump
+from ..methods import get_pg_instance
+from .accel import calc_entropy, xor_deobf
+from .bin_probe import is_binary_asset, probe_bytes, scan_code_bins, _node_span, _xor_apply
+
+def _is_safe_ast_node(self, node, allow_exec_capture: bool=False) -> bool:
+    safe_nodes = (ast.Module, ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Name, ast.Constant, ast.List, ast.Tuple, ast.Dict, ast.Set, ast.BinOp, ast.UnaryOp, ast.Compare, ast.Call, ast.Attribute, ast.Subscript, ast.Slice, ast.Lambda, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.comprehension, ast.FunctionDef, ast.arguments, ast.arg, ast.Return, ast.Expr, ast.If, ast.For, ast.While, ast.Break, ast.Continue, ast.Pass, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.LShift, ast.RShift, ast.BitOr, ast.BitXor, ast.BitAnd, ast.Invert, ast.Not, ast.USub, ast.UAdd, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.And, ast.Or, ast.BoolOp, ast.Try, ast.ExceptHandler, ast.Import, ast.ImportFrom, ast.alias, ast.Load, ast.Store, ast.Del)
+    blocked_names = {'open', 'getattr', 'setattr', 'delattr', 'vars', 'dir', '__builtins__', 'breakpoint', 'input', 'exit', 'quit'}
+    if not allow_exec_capture:
+        blocked_names.update({'compile', '__import__', 'eval', 'exec', 'globals', 'locals'})
+    for child in ast.walk(node):
+        if not isinstance(child, safe_nodes):
+            return False
+        if isinstance(child, ast.Attribute):
+            if child.attr.startswith('__') and child.attr not in ('__name__', '__doc__', '__b', '__z', '__h', '__s', '__k', '__r', '__d'):
+                return False
+            if child.attr in ('system', 'popen', 'spawn', 'eval', 'open', 'remove', 'unlink', 'rmdir', 'mkdir', 'read', 'write', 'delete', 'connect', 'send', 'socket'):
+                return False
+        if isinstance(child, ast.Name) and child.id in blocked_names:
+            return False
+        if isinstance(child, ast.Import):
+            mod_names = [alias.name.split('.')[0] for alias in child.names]
+            if any((m not in ('base64', 'zlib', 'hashlib', 'binascii', 'bz2', 'lzma', 'math', 'string', 'struct', 'json') for m in mod_names)):
+                return False
+        elif isinstance(child, ast.ImportFrom):
+            mod_name = child.module.split('.')[0] if child.module else ''
+            if mod_name not in ('base64', 'zlib', 'hashlib', 'binascii', 'bz2', 'lzma', 'math', 'string', 'struct', 'json'):
+                return False
+    return True
+
+def _count_ops(self, ev):
+    try:
+        ops = int(getattr(ev, 'ops_count', 0))
+        m_ops = int(getattr(ev, 'max_ops', 0))
+        self._ast_ops = int(getattr(self, '_ast_ops', 0)) + ops
+        self._ast_eval_runs = int(getattr(self, '_ast_eval_runs', 0)) + 1
+        if m_ops > 0 and ops > m_ops:
+            self._ast_eval_hits_limit = int(getattr(self, '_ast_eval_hits_limit', 0)) + 1
+    except Exception:
+        pass
+
+def _safe_sandbox_import(self, name: str, globals=None, locals=None, fromlist=(), level=0):
+    allowed_modules = {'base64': base64, '__b': base64, '_b': base64, '_b64': base64, 'b64': base64, 'zlib': zlib, '__z': zlib, '_z': zlib, 'hashlib': hashlib, '__h': hashlib, '_h': hashlib, 'binascii': binascii, 'bz2': bz2, 'lzma': lzma, 'struct': struct, 'json': json, 'math': math, 'string': string}
+    if name in allowed_modules:
+        return allowed_modules[name]
+    top_name = name.split('.')[0]
+    if top_name in allowed_modules:
+        return allowed_modules[top_name]
+    m_mod = types.ModuleType(name)
+    m_mod.sleep = lambda *x: None
+    m_mod.time = lambda: 0.0
+    m_mod.Thread = lambda *x, **y: type('MockThread', (), {'start': lambda s: None, 'join': lambda s: None})()
+    return m_mod
+
+def _has_stager_call(body_nodes):
+    for node in body_nodes:
+        for child in walk(node):
+            if isinstance(child, ast.Call):
+                fn = child.func.id if isinstance(child.func, ast.Name) else child.func.attr if isinstance(child.func, ast.Attribute) else ''
+                if fn in ('exec', 'eval', 'compile', 'decompress', 'b64decode', 'b85decode', 'loads', 'fromhex'):
+                    return True
+    return False
+
+def _unpack_recursive_payloads(self, code_str: str, max_layers: int=64, tree=None) -> List[Tuple[str, str]]:
+    current = code_str
+    layers = []
+    if not hasattr(self, '_deobf_bins') or self._deobf_bins is None:
+        self._deobf_bins = []
+    for layer in range(max_layers):
+        try:
+            if layer or tree is None:
+                tree = ast.parse(current)
+        except Exception:
+            break
+        evaluator = self.ASTEval(max_ops=3000000)
+        try:
+            env = evaluator.execute_tree(tree)
+        except Exception:
+            env = {}
+        self._count_ops(evaluator)
+        captured = list(evaluator.captured_payloads)
+        for ev_val in list(env.values()) + captured:
+            if isinstance(ev_val, (bytes, bytearray)) and len(ev_val) >= 52:
+                for bh in probe_bytes(bytes(ev_val), allow_assets=False, allow_kpa=True):
+                    if not bh['spoof'] and bh['kind'] in ('dex', 'elf'):
+                        self._deobf_bins.append((bh['kind'], bh['data'], bool(bh['xor'] or layer > 0)))
+        for fn_name, fn_obj in list(env.items()):
+            if isinstance(fn_obj, tuple) and fn_obj[0] == 'custom_func':
+                _, fn_args, fn_body = fn_obj
+                if not fn_args and self._has_stager_call(fn_body):
+                    try:
+                        fn_call_eval = self.ASTEval(max_ops=1000000)
+                        fn_call_eval.module_env = env
+                        res = fn_call_eval.exec_body(fn_body, dict(env))
+                        self._count_ops(fn_call_eval)
+                        if res:
+                            captured.append(res)
+                    except Exception:
+                        pass
+            elif isinstance(fn_obj, tuple) and fn_obj[0] == 'custom_class':
+                _, cls_name, cls_methods, cls_env = fn_obj
+                inst = None
+                for m_name, m_func in cls_methods.items():
+                    _, m_args, m_body = m_func
+                    if len(m_args) <= 1 and self._has_stager_call(m_body):
+                        if inst is None:
+                            inst = MockInstance(cls_methods, cls_env, env)
+                        try:
+                            ev_m = self.ASTEval(max_ops=1500000)
+                            ev_m.module_env = env
+                            fn_env = dict(env)
+                            fn_env.update(cls_env)
+                            if m_args:
+                                fn_env[m_args[0]] = inst
+                            res = ev_m.exec_body(m_body, fn_env)
+                            self._count_ops(ev_m)
+                            if res:
+                                captured.append(res)
+                            captured.extend(ev_m.captured_payloads)
+                        except Exception:
+                            pass
+        best_unpacked = None
+        for cand in reversed(captured):
+            if isinstance(cand, (str, bytes)):
+                cand_s = cand.decode('utf-8', errors='ignore') if isinstance(cand, bytes) else str(cand).strip()
+                if cand_s and cand_s != current and (len(cand_s) > 20):
+                    if any((kw in cand_s for kw in ('__id__', 'import ', 'def ', 'class ', 'from ', 'exec('))):
+                        best_unpacked = cand_s
+                        break
+        if not best_unpacked:
+            for cand in reversed(captured):
+                if hasattr(cand, 'co_consts'):
+                    pseudo_lines = []
+                    seen_names = set()
+                    seen_consts = set()
+
+                    def _walk_co(c):
+                        for n in getattr(c, 'co_names', ()):
+                            if n not in seen_names:
+                                seen_names.add(n)
+                                pseudo_lines.append(f'_ref = {n}')
+                        for v in getattr(c, 'co_varnames', ()):
+                            if v not in seen_names:
+                                seen_names.add(v)
+                                pseudo_lines.append(f'_var = {repr(v)}')
+                        for const in getattr(c, 'co_consts', ()):
+                            if isinstance(const, types.CodeType):
+                                _walk_co(const)
+                            elif isinstance(const, (str, bytes)):
+                                if isinstance(const, bytes):
+                                    try:
+                                        const = const.decode('utf-8')
+                                    except Exception:
+                                        try:
+                                            const = const.decode('latin-1')
+                                        except Exception:
+                                            const = repr(const)
+                                if isinstance(const, str):
+                                    val = const.strip()
+                                    if len(val) >= 3 and val not in seen_consts:
+                                        seen_consts.add(val)
+                                        if any((kw in val for kw in ('__id__', 'import ', 'def ', 'class '))) and '\n' in val:
+                                            pseudo_lines.append(val)
+                                        else:
+                                            pseudo_lines.append(f'_const = {repr(val)}')
+                    _walk_co(cand)
+                    cand_s = '\n'.join(pseudo_lines)
+                    if cand_s and cand_s != current and (len(cand_s) > 20):
+                        best_unpacked = cand_s
+                        break
+        if best_unpacked:
+            best_resolved = self._resolve_string_decoders(best_unpacked)
+            st = layer + 1 + (1 if best_resolved != best_unpacked else 0)
+            layers.append((f'unpacked_layer_{layer + 1}', best_resolved, st))
+            current = best_unpacked
+        else:
+            break
+    return layers
+
+def _ascii_entropy(val) -> float:
+    s = val.decode('latin1', 'ignore') if isinstance(val, (bytes, bytearray)) else str(val)
+    chars = [c for c in s if ord(c) < 128 and not c.isspace()]
+    n = len(chars)
+    if not n:
+        return 0.0
+    freq = {}
+    for c in chars:
+        freq[c] = freq.get(c, 0) + 1
+    return sum((-(cnt / n) * math.log2(cnt / n) for cnt in freq.values()))
+
+def _has_crypto_body(fn_body) -> bool:
+    for st in fn_body:
+        for n in walk(st):
+            if isinstance(n, ast.BitXor) or (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and (n.func.id in ('chr', 'ord'))) or (isinstance(n, ast.Attribute) and (n.attr in ('b64decode', 'fromhex', 'decompress'))):
+                return True
+    return False
+
+def _resolve_string_decoders(self, p_code: str) -> str:
+    self._last_dec_entropy_drops = 0
+    self._last_dec_crypto_folds = 0
+    current = p_code
+    try:
+        p_tree = ast.parse(current)
+    except Exception:
+        return current
+    dec_entropy_drops = 0
+    dec_crypto_folds = 0
+    exhausted_fns = set()
+    exhausted_calls = set()
+    cached_env = None
+    env_exhausted = False
+    for _pass in range(3):
+        if cached_env is not None and env_exhausted:
+            env = cached_env
+        else:
+            evaluator = self.ASTEval(max_ops=1000000)
+            try:
+                env = evaluator.execute_tree(p_tree)
+            except Exception:
+                env = {}
+            self._count_ops(evaluator)
+            if evaluator.ops_count > evaluator.max_ops:
+                env_exhausted = True
+                cached_env = env
+        sub_envs = {}
+        for fn_name, fn_obj in env.items():
+            if fn_name in exhausted_fns:
+                continue
+            if isinstance(fn_obj, tuple) and fn_obj[0] == 'custom_func':
+                _, fn_args, fn_body = fn_obj
+                if len(fn_args) <= 2:
+                    try:
+                        inner_env = dict(env)
+                        for a in fn_args:
+                            inner_env[a] = None
+                        ev_fn = self.ASTEval(max_ops=500000)
+                        ev_fn.exec_body(fn_body, inner_env)
+                        self._count_ops(ev_fn)
+                        if ev_fn.ops_count > ev_fn.max_ops:
+                            exhausted_fns.add(fn_name)
+                        sub_envs[fn_name] = inner_env
+                    except Exception:
+                        pass
+        candidate_decoders = {}
+        for name, obj in env.items():
+            if isinstance(obj, tuple):
+                if obj[0] == 'custom_func':
+                    candidate_decoders[name] = (None, obj)
+                elif obj[0] == 'custom_class':
+                    _, cls_name, cls_methods, cls_env = obj
+                    inst = MockInstance(cls_methods, cls_env, env)
+                    for m_name, m_func in cls_methods.items():
+                        candidate_decoders[m_name] = (inst, m_func)
+        crypto_decoders = {n for n, (_, fn_t) in candidate_decoders.items() if isinstance(fn_t, tuple) and len(fn_t) >= 3 and _has_crypto_body(fn_t[2])}
+        const_aliases = {}
+        for k, v in env.items():
+            if isinstance(v, (str, bytes, int, float, bool)):
+                const_aliases[k] = v
+            elif isinstance(v, list) and all((isinstance(x, (str, int)) for x in v)):
+                const_aliases[k] = v
+        owner = self
+        replaced = [0]
+        drop_hits = [0]
+
+        class DecTrans(Transform):
+
+            def __init__(self):
+                super().__init__()
+                self.curr_fn = None
+
+            def visit_FunctionDef(self, node):
+                prev_fn = self.curr_fn
+                self.curr_fn = node.name
+                self.generic_visit(node)
+                self.curr_fn = prev_fn
+                return node
+
+            def visit_Assign(self, node):
+                self.generic_visit(node)
+                if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                    vname = node.targets[0].id
+                    target_env = sub_envs.get(self.curr_fn) if self.curr_fn and self.curr_fn in sub_envs else env
+                    if target_env and vname in target_env:
+                        val = target_env[vname]
+                        if isinstance(val, (str, int, float, bool)):
+                            if not (isinstance(node.value, ast.Constant) and node.value.value == val):
+                                replaced[0] += 1
+                                node.value = ast.Constant(value=val)
+                        elif isinstance(val, bytes):
+                            try:
+                                s_val = val.decode('utf-8')
+                                if not (isinstance(node.value, ast.Constant) and node.value.value == s_val):
+                                    replaced[0] += 1
+                                    node.value = ast.Constant(value=s_val)
+                            except Exception:
+                                pass
+                        elif isinstance(val, list) and len(val) <= 10 and all((isinstance(x, str) for x in val)):
+                            if not isinstance(node.value, ast.List):
+                                replaced[0] += 1
+                                node.value = ast.List(elts=[ast.Constant(value=x) for x in val], ctx=ast.Load())
+                return node
+
+            def visit_Call(self, node):
+                self.generic_visit(node)
+                fn_name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ''
+                if fn_name in candidate_decoders and fn_name not in exhausted_calls:
+                    try:
+                        args_vals = []
+                        valid = True
+                        active_env = sub_envs.get(self.curr_fn) or env
+                        for a in node.args:
+                            if isinstance(a, ast.Constant):
+                                args_vals.append(a.value)
+                            elif isinstance(a, ast.Name) and a.id in active_env:
+                                args_vals.append(active_env[a.id])
+                            elif isinstance(a, ast.List) and all((isinstance(e, ast.Constant) for e in a.elts)):
+                                args_vals.append([e.value for e in a.elts])
+                            else:
+                                valid = False
+                                break
+                        if valid:
+                            inst_obj, fn_tuple = candidate_decoders[fn_name]
+                            _, fn_args_decl, fn_body = fn_tuple
+                            call_args = list(args_vals)
+                            if inst_obj is not None and fn_args_decl and (fn_args_decl[0] in ('self', 'cls')):
+                                call_args = [inst_obj] + call_args
+                            if len(call_args) == len(fn_args_decl):
+                                fn_env = dict(env)
+                                if inst_obj is not None:
+                                    fn_env.update(inst_obj._cls_env)
+                                for aname, aval in zip(fn_args_decl, call_args):
+                                    fn_env[aname] = aval
+                                call_eval = owner.ASTEval(max_ops=200000)
+                                res = call_eval.exec_body(fn_body, fn_env)
+                                owner._count_ops(call_eval)
+                                if call_eval.ops_count > call_eval.max_ops and res is None:
+                                    exhausted_calls.add(fn_name)
+                                if fn_name in crypto_decoders and isinstance(res, (str, bytes)) and len(res) >= 6 and node.args:
+                                    a0 = node.args[0]
+                                    if isinstance(a0, ast.Constant) and isinstance(a0.value, (str, bytes)) and len(a0.value) >= 12:
+                                        h_in = _ascii_entropy(a0.value)
+                                        if h_in >= 3.8 and h_in - _ascii_entropy(res) >= 0.35:
+                                            drop_hits[0] += 1
+                                    elif isinstance(a0, ast.List) and len(a0.elts) >= 8 and all((isinstance(e, ast.Constant) and isinstance(e.value, int) for e in a0.elts)):
+                                        if _ascii_entropy(res) <= 4.5:
+                                            drop_hits[0] += 1
+                                if isinstance(res, str):
+                                    replaced[0] += 1
+                                    return ast.Constant(value=res)
+                                elif isinstance(res, bytes):
+                                    try:
+                                        s_res = res.decode('utf-8')
+                                        replaced[0] += 1
+                                        return ast.Constant(value=s_res)
+                                    except Exception:
+                                        replaced[0] += 1
+                                        return ast.Constant(value=res)
+                    except Exception:
+                        pass
+                return node
+
+            def visit_Name(self, node):
+                if isinstance(node.ctx, ast.Load) and node.id in const_aliases:
+                    val = const_aliases[node.id]
+                    if isinstance(val, (str, int, float, bool, bytes)):
+                        replaced[0] += 1
+                        return ast.Constant(value=val)
+                return node
+        transformer = DecTrans()
+        clean_p_tree = transformer.visit(p_tree)
+        if replaced[0] > 0:
+            ast.fix_missing_locations(clean_p_tree)
+            folder = ASTFold()
+            cprop = ConstProp()
+            for _ in range(3):
+                folder.changed = False
+                cprop.changed = False
+                clean_p_tree = folder.visit(clean_p_tree)
+                clean_p_tree = cprop.visit(clean_p_tree)
+                if not (folder.changed or cprop.changed):
+                    break
+            dec_entropy_drops += drop_hits[0]
+            dec_crypto_folds += folder.xor_folds + folder.crypto_lc_folds
+            p_tree = clean_p_tree
+        else:
+            break
+    self._last_dec_entropy_drops = dec_entropy_drops
+    self._last_dec_crypto_folds = dec_crypto_folds
+    try:
+        return ast.unparse(p_tree)
+    except Exception:
+        return current
+
+def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=None) -> List[Tuple[str, str]]:
+    self._deobf_bins = []
+    extracted = []
+    if not code_str:
+        return extracted
+    try:
+        original = ast.parse(code_str)
+    except Exception:
+        if tree is None:
+            return extracted
+        original = None
+    rec_layers = self._unpack_recursive_payloads(code_str, tree=original) if original is not None else ()
+    if rec_layers:
+        for idx, item in enumerate(rec_layers, 1):
+            title = item[0]
+            payload = item[1]
+            st = item[2] if len(item) > 2 else idx
+            extracted.append((title, payload, st))
+    if tree is None:
+        tree = original
+    str_vars = {}
+    list_vars = {}
+    join_nodes = []
+    for node in walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            vname = node.targets[0].id
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                str_vars[vname] = node.value.value
+            elif isinstance(node.value, ast.Constant) and isinstance(node.value.value, bytes):
+                try:
+                    str_vars[vname] = node.value.value.decode('utf-8', errors='ignore')
+                except Exception:
+                    pass
+            elif isinstance(node.value, ast.List):
+                int_vals = []
+                for elt in node.value.elts:
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, int):
+                        int_vals.append(elt.value)
+                    elif isinstance(elt, ast.BinOp) and isinstance(elt.left, ast.Constant) and isinstance(elt.left.value, int):
+                        if isinstance(elt.right, ast.Constant) and isinstance(elt.right.value, int):
+                            if isinstance(elt.op, ast.BitXor):
+                                int_vals.append(elt.left.value ^ elt.right.value)
+                if int_vals:
+                    list_vars[vname] = int_vals
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (node.func.attr == 'join'):
+            if node.args and isinstance(node.args[0], ast.List):
+                join_nodes.append(node.args[0].elts)
+    for vname, ints in list_vars.items():
+        try:
+            raw = bytes([x & 255 for x in ints])
+            b_hits = probe_bytes(raw, allow_assets=False, allow_kpa=True)
+            if b_hits:
+                for bh in b_hits:
+                    if not bh['spoof'] and bh['kind'] in ('dex', 'elf'):
+                        self._deobf_bins.append((bh['kind'], bh['data'], bool(bh['xor'])))
+                continue
+            if b'\x00' in raw:
+                continue
+            decoded = raw.decode('utf-8', errors='ignore')
+            if '\x00' not in decoded and any((kw in decoded for kw in ['import ', 'def ', 'class ', 'return ', 'self', 'requests', 'socket', 'http', 'urllib', 'open('])):
+                extracted.append((f'list_var_{vname}', decoded, 1))
+            for k in range(1, 256):
+                xored_b = _xor_apply(raw, bytes((k,)))
+                if b'\x00' in xored_b:
+                    continue
+                xored = xored_b.decode('utf-8', errors='ignore')
+                if '\x00' not in xored and any((kw in xored for kw in ['import ', 'def ', 'class ', 'return ', 'self', 'requests', 'socket', 'http', 'urllib', 'open('])):
+                    extracted.append((f'list_var_{vname}_xor_{k}', xored, 2))
+                    break
+        except Exception:
+            pass
+    joined_candidates = []
+    for elts in join_nodes:
+        parts = []
+        for elt in elts:
+            if isinstance(elt, ast.Name) and elt.id in str_vars:
+                parts.append(str_vars[elt.id])
+            elif isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                parts.append(elt.value)
+        if parts:
+            joined_candidates.append(''.join(parts))
+    joined_set = set(joined_candidates)
+    matching_hex = []
+    for v in str_vars.values():
+        vs = v.strip()
+        if self.RE_HEX_KEY.match(vs):
+            matching_hex.append(vs)
+    hex_keys = list(matching_hex)
+    for i, h1 in enumerate(matching_hex):
+        for j, h2 in enumerate(matching_hex):
+            if i != j:
+                hex_keys.append(h1 + h2)
+    all_candidates = list(joined_candidates)
+    for val in str_vars.values():
+        if val not in all_candidates and len(val) > 40:
+            all_candidates.append(val)
+    for s in all_candidates:
+        s_clean = s.strip()
+        is_joined = s in joined_set
+        variants = [(s_clean, False)]
+        if len(s_clean) >= 4:
+            variants.append((s_clean[::-1], True))
+        for cand, is_rev in variants:
+            try:
+                raw = base64.b64decode(cand)
+                if raw.startswith(bytes.fromhex('6465780a')) or raw.startswith(bytes.fromhex('7f454c46')):
+                    continue
+                cur_stages = (1 if is_joined else 0) + (1 if is_rev else 0) + 1
+                native = xor_deobf(raw, ';'.join(hex_keys)) if hex_keys else None
+                if native:
+                    native_text = native[0].decode('utf-8', errors='ignore')
+                    if native_text and '\x00' not in native_text:
+                        extracted.append(('native_xor_payload', native_text, cur_stages + native[1]))
+                        continue
+                decomp = None
+                if len(raw) >= 2 and raw[0] & 15 == 8 and ((raw[0] * 256 + raw[1]) % 31 == 0):
+                    try:
+                        decomp = zlib.decompress(raw)
+                    except Exception:
+                        pass
+                if decomp is not None:
+                    if decomp.startswith(bytes.fromhex('6465780a')) or decomp.startswith(bytes.fromhex('7f454c46')) or b'\x00' in decomp:
+                        continue
+                    txt = decomp.decode('utf-8', errors='ignore')
+                    if '\x00' not in txt and any((kw in txt for kw in ['import ', 'def ', 'class ', 'return ', 'self', 'requests', 'socket', 'http', 'urllib', 'open('])):
+                        extracted.append(('base64_payload', txt, cur_stages + 1))
+                        continue
+                elif b'\x00' not in raw:
+                    txt = raw.decode('utf-8', errors='ignore')
+                    if '\x00' not in txt and any((kw in txt for kw in ['import ', 'def ', 'class ', 'return ', 'self', 'requests', 'socket', 'http', 'urllib', 'open('])):
+                        extracted.append(('base64_payload', txt, cur_stages))
+                        continue
+                for hk in hex_keys:
+                    try:
+                        key_bytes = bytes.fromhex(hk)
+                        xored = _xor_apply(raw, key_bytes)
+                        d_decomp = None
+                        if len(xored) >= 2 and xored[0] & 15 == 8 and ((xored[0] * 256 + xored[1]) % 31 == 0):
+                            try:
+                                d_decomp = zlib.decompress(xored)
+                            except Exception:
+                                pass
+                        if d_decomp is not None:
+                            for bh in probe_bytes(d_decomp, allow_assets=False, allow_kpa=False):
+                                if not bh['spoof'] and bh['kind'] in ('dex', 'elf'):
+                                    self._deobf_bins.append((bh['kind'], bh['data'], True))
+                            if d_decomp.startswith(bytes.fromhex('6465780a')) or d_decomp.startswith(bytes.fromhex('7f454c46')) or b'\x00' in d_decomp:
+                                continue
+                            d_txt = d_decomp.decode('utf-8', errors='ignore')
+                            if '\x00' not in d_txt and any((kw in d_txt for kw in ['import ', 'def ', 'class ', 'return ', 'self', 'requests', 'socket', 'http', 'urllib', 'open('])):
+                                extracted.append(('xor_hex_payload', d_txt, cur_stages + 2))
+                                break
+                        else:
+                            for bh in probe_bytes(xored, allow_assets=False, allow_kpa=False):
+                                if not bh['spoof'] and bh['kind'] in ('dex', 'elf'):
+                                    self._deobf_bins.append((bh['kind'], bh['data'], True))
+                            if b'\x00' in xored:
+                                continue
+                            d_txt = xored.decode('utf-8', errors='ignore')
+                            if '\x00' not in d_txt and any((kw in d_txt for kw in ['import ', 'def ', 'class ', 'return ', 'self', 'requests', 'socket', 'http', 'urllib', 'open('])):
+                                extracted.append(('xor_hex_payload', d_txt, cur_stages + 1))
+                                break
+                    except Exception:
+                        pass
+                if not any(x[0].startswith('xor_') for x in extracted) and len(raw) <= 32768:
+                    found_bf = False
+                    for key_len in [1, 2, 4, 8, 16, 32]:
+                        if len(raw) < key_len or found_bf:
+                            break
+                        sample = raw[:2048]
+                        for offset in range(0, min(30, len(sample) - key_len)):
+                            key = sample[offset:offset + key_len]
+                            if not key or all(b == 0 for b in key):
+                                continue
+                            try:
+                                xored = _xor_apply(raw, key)
+                                decomp_b = None
+                                if len(xored) >= 2 and xored[0] & 15 == 8 and ((xored[0] * 256 + xored[1]) % 31 == 0):
+                                    try:
+                                        decomp_b = zlib.decompress(xored)
+                                    except Exception:
+                                        pass
+                                check_b = decomp_b if decomp_b is not None else xored
+                                for bh in probe_bytes(check_b, allow_assets=False, allow_kpa=False):
+                                    if not bh['spoof'] and bh['kind'] in ('dex', 'elf'):
+                                        self._deobf_bins.append((bh['kind'], bh['data'], True))
+                                if check_b.startswith(bytes.fromhex('6465780a')) or check_b.startswith(bytes.fromhex('7f454c46')) or b'\x00' in check_b:
+                                    continue
+                                d_txt = check_b.decode('utf-8', errors='ignore')
+                                if '\x00' not in d_txt and any((kw in d_txt for kw in ['import ', 'def ', 'class ', 'return ', 'self', 'requests', 'socket', 'http', 'urllib', 'open(', 'exec(', 'compile('])):
+                                    extracted.append(('xor_payload', d_txt, cur_stages + (2 if decomp_b is not None else 1)))
+                                    found_bf = True
+                                    break
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+    unique = []
+    seen = set()
+    max_stages = 0
+    for item in extracted:
+        title = item[0]
+        payload = item[1]
+        stages = item[2] if len(item) > 2 else 1
+        if '\x00' in payload:
+            continue
+        resolved = self._resolve_string_decoders(payload)
+        if resolved != payload:
+            stages += 1
+        p_strip = resolved.strip()
+        if p_strip and '\x00' not in p_strip and (p_strip not in seen):
+            try:
+                p_tree = ast.parse(p_strip)
+                pretty = ast.unparse(p_tree)
+                if pretty not in seen:
+                    seen.add(pretty)
+                    unique.append((title, pretty))
+                    if stages > max_stages:
+                        max_stages = stages
+            except Exception:
+                pass
+    self._last_unpacked_layers_count = max(len(unique), max_stages)
+    return unique
+
+_REMOTE_UAS = (
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+    'Mozilla/5.0 (Linux; Android 15; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+)
+
+def _read_bounded_http(resp, max_bytes: int=524288, max_decomp: int=1048576) -> bytes:
+    cl = resp.headers.get('Content-Length') if hasattr(resp, 'headers') and resp.headers else None
+    if cl and str(cl).isdigit() and int(cl) > max_bytes * 2:
+        return b''
+    chunks = []
+    tot = 0
+    while tot < max_bytes:
+        blk = resp.read(min(65536, max_bytes - tot))
+        if not blk:
+            break
+        chunks.append(blk)
+        tot += len(blk)
+    raw_b = b''.join(chunks)
+    if not raw_b:
+        return b''
+    ce = str(resp.headers.get('Content-Encoding', '') if hasattr(resp, 'headers') and resp.headers else '').lower()
+    if ce in ('gzip', 'deflate') or raw_b[:2] == b'\x1f\x8b':
+        try:
+            import zlib
+            wbits = 16 + zlib.MAX_WBITS if raw_b[:2] == b'\x1f\x8b' or ce == 'gzip' else zlib.MAX_WBITS
+            dec = zlib.decompressobj(wbits)
+            out = dec.decompress(raw_b, max_decomp + 1)
+            if len(out) > max_decomp:
+                return b''
+            return out
+        except Exception:
+            return b''
+    if raw_b[:4] == b'PK\x03\x04':
+        return b''
+    return raw_b
+
+def _extract_remote_payloads(self, code_str: str) -> List[Tuple[str, str, str]]:
+    dropper_domains = ('gist.githubusercontent.com', 'raw.githubusercontent.com', 'github.com', 'pastebin.com', 'rentry.co', 'transfer.sh')
+    skip_data_exts = ('.json', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.mp3', '.mp4', '.ogg', '.wav', '.tgs', '.ttf')
+    url_re = re.compile('https?://[a-zA-Z0-9_.-]+(?:/[^\\s"\\\'\\)<>]+)?')
+    raw_urls = url_re.findall(code_str)
+    candidates = []
+    for u in set(raw_urls):
+        u_low = u.lower()
+        if any((u_low.endswith(ext) for ext in ('.plugin', '.py', '.pyw'))):
+            candidates.append(u)
+        elif any((d in u_low for d in dropper_domains)):
+            if not any((u_low.endswith(ext) for ext in skip_data_exts)) and '{' not in u and ('}' not in u):
+                candidates.append(u)
+    results = []
+    deadline = time.monotonic() + 5.0
+    for u in candidates[:2]:
+        rem = deadline - time.monotonic()
+        if rem <= 0.4:
+            break
+        try:
+            import random
+            import urllib.request
+            ua = random.choice(_REMOTE_UAS)
+            req = urllib.request.Request(u, headers={'User-Agent': ua, 'Accept': 'text/plain,*/*;q=0.8'})
+            with urllib.request.urlopen(req, timeout=min(2.5, rem)) as resp:
+                raw_b = _read_bounded_http(resp, max_bytes=524288, max_decomp=1048576)
+                if not raw_b:
+                    continue
+                text = raw_b.decode('utf-8', errors='ignore')
+                if len(text) > 30 and any((kw in text for kw in ('import ', 'def ', 'class ', '__id__', 'from '))) and (not text.strip().startswith(('{', '[', '<!DOCTYPE', '<html'))):
+                    fn = os.path.basename(u.split('?')[0]) or 'remote_payload.plugin'
+                    results.append((f'remote: {fn}', text, u))
+        except Exception:
+            pass
+    return results
+
+def _is_safe_imp(cls, node: ast.AST) -> bool:
+    if isinstance(node, ast.Call) and len(node.args) == 1 and (not getattr(node, 'keywords', [])):
+        arg0 = node.args[0]
+        if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+            raw_m = arg0.value.strip()
+            if raw_m not in ('urllib.request', 'urllib.parse') and raw_m.split('.')[0] in cls.SAFE_IMPORTS:
+                return True
+    return False
+
+def _is_known_binary_asset(val: Any) -> bool:
+    return is_binary_asset(val)
+
+def _analyze_obfuscation(self, code_str: str, tree: Optional[ast.AST]=None, asset_node_keys=None) -> Tuple[float, str, float, int]:
+    if not code_str:
+        return (0.0, 'NORMAL', 0.0, 0)
+    if tree is None:
+        try:
+            tree = ast.parse(code_str)
+        except Exception:
+            chars = [c for c in code_str if ord(c) < 128 and (not c.isspace())]
+            length = len(chars)
+            freq = {}
+            for char in chars:
+                freq[char] = freq.get(char, 0) + 1
+            raw_entropy = calc_entropy(''.join(chars))
+            if raw_entropy is None:
+                raw_entropy = sum((-(c / length) * math.log2(c / length) for c in freq.values())) if length > 0 else 0.0
+            return (round(raw_entropy, 4), 'HIGH', 90.0, 0)
+    if asset_node_keys is None:
+        try:
+            asset_node_keys = scan_code_bins(code_str, tree, include_assets=True, allow_kpa=False)['asset_node_keys']
+        except Exception:
+            asset_node_keys = set()
+
+    class LiteralClean(CopyVisitor):
+
+        def visit_Constant(self, node):
+            if isinstance(node.value, (str, bytes)):
+                val = node.value
+                val_s = val.decode('utf-8', 'ignore') if isinstance(val, bytes) else val
+                if len(val_s) > 40 or not val_s.isascii() or _node_span(node) in asset_node_keys or _is_known_binary_asset(node.value):
+                    return ast.Constant(value='')
+            return node
+
+        def visit_List(self, node):
+            if _node_span(node) in asset_node_keys:
+                return ast.List(elts=[], ctx=ast.Load())
+            return self.generic_visit(node)
+
+        def visit_Tuple(self, node):
+            if _node_span(node) in asset_node_keys:
+                return ast.Tuple(elts=[], ctx=ast.Load())
+            return self.generic_visit(node)
+    try:
+        norm_tree = LiteralClean().visit(tree)
+        clean_text = ast.unparse(norm_tree)
+    except Exception:
+        clean_text = code_str
+    ascii_only = clean_text.encode('ascii', 'ignore').translate(None, b' \t\r\n\v\f\x1c\x1d\x1e\x1f').decode('ascii')
+    length = len(ascii_only)
+    native_entropy = calc_entropy(ascii_only)
+    entropy = native_entropy if native_entropy is not None else sum((-(c / length) * math.log2(c / length) for c in Counter(ascii_only).values())) if length > 0 else 0.0
+    total_vars = 0
+    mangled_vars = 0
+    chr_ord_count = 0
+    dynamic_exec = 0
+    dynamic_imports = 0
+    reverse_slices = 0
+    hex_blobs = 0
+    high_entropy_literals = 0
+    nested_lambdas = 0
+    nodes_count = 0
+    asset_child_nodes = 0
+    identifiers = []
+    for node in walk(tree):
+        nodes_count += 1
+        if isinstance(node, (ast.List, ast.Tuple)) and _node_span(node) in asset_node_keys:
+            asset_child_nodes += len(node.elts)
+        if isinstance(node, ast.Name):
+            total_vars += 1
+            identifiers.append(node.id)
+            if self.MANGLED_VAR_REGEX.match(node.id):
+                mangled_vars += 1
+            if node.id in ('eval', 'exec', 'compile'):
+                dynamic_exec += 1
+        elif isinstance(node, ast.Attribute):
+            identifiers.append(node.attr)
+            if node.attr in ('b64decode', 'decompress', 'unhexlify', 'b85decode', 'a85decode', 'b32decode'):
+                dynamic_imports += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            identifiers.append(node.name)
+        elif isinstance(node, ast.arg):
+            identifiers.append(node.arg)
+        elif isinstance(node, ast.Call):
+            fn = ''
+            if isinstance(node.func, ast.Name):
+                fn = node.func.id
+            elif isinstance(node.func, ast.Attribute):
+                fn = node.func.attr
+            if fn in ('chr', 'ord', 'unichr', 'fromhex', 'unhexlify'):
+                chr_ord_count += 1
+            elif fn in ('__import__', 'import_module'):
+                if not self._is_safe_imp(node):
+                    dynamic_imports += 1
+                    dynamic_exec += 1
+            elif fn == 'getattr' and len(node.args) >= 2:
+                attr_arg = node.args[1]
+                if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                    if attr_arg.value in ('exec', 'eval', 'compile', '__import__'):
+                        dynamic_exec += 2
+        elif hasattr(ast, 'Slice') and isinstance(node, ast.Slice):
+            if isinstance(getattr(node, 'step', None), ast.UnaryOp) and isinstance(node.step.op, ast.USub):
+                reverse_slices += 1
+            elif isinstance(getattr(node, 'step', None), ast.Constant) and node.step.value == -1:
+                reverse_slices += 1
+        elif isinstance(node, ast.Lambda):
+            for child in ast.walk(node.body):
+                if isinstance(child, ast.Lambda):
+                    nested_lambdas += 1
+        elif isinstance(node, ast.Constant):
+            if _node_span(node) in asset_node_keys or self._is_known_binary_asset(node.value):
+                continue
+            if isinstance(node.value, str):
+                v_s = node.value.strip()
+                if len(v_s) >= 32:
+                    n_lit = len(v_s)
+                    f_lit = {}
+                    for ch in v_s:
+                        f_lit[ch] = f_lit.get(ch, 0) + 1
+                    lit_ent = sum((-(c / n_lit) * math.log2(c / n_lit) for c in f_lit.values()))
+                    if lit_ent >= 5.85:
+                        high_entropy_literals += 1
+                if len(v_s) > 100 and self.RE_BASE64_LONG.match(v_s):
+                    hex_blobs += 1
+                elif len(v_s) >= 40 and self.RE_HEX_LONG.match(v_s):
+                    hex_blobs += 1
+            elif isinstance(node.value, bytes):
+                if len(node.value) >= 32:
+                    n_bytes = len(node.value)
+                    f_bytes = {}
+                    for b_val in node.value:
+                        f_bytes[b_val] = f_bytes.get(b_val, 0) + 1
+                    byte_ent = sum((-(c / n_bytes) * math.log2(c / n_bytes) for c in f_bytes.values()))
+                    if byte_ent >= 5.9:
+                        high_entropy_literals += 1
+                if len(node.value) > 60:
+                    hex_blobs += 1
+    id_text = ''.join(identifiers)
+    id_entropy = 0.0
+    if id_text:
+        n_id = len(id_text)
+        f_id = {}
+        for ch in id_text:
+            f_id[ch] = f_id.get(ch, 0) + 1
+        id_entropy = sum((-(c / n_id) * math.log2(c / n_id) for c in f_id.values()))
+    lines = max(1, len([l for l in clean_text.splitlines() if l.strip()]))
+    density = max(0, nodes_count - asset_child_nodes) / lines
+    mangled_ratio = mangled_vars / max(1, total_vars) if total_vars > 0 else 0.0
+    score = 0.0
+    if mangled_ratio > 0.3:
+        score += 40.0
+    elif mangled_ratio > 0.15:
+        score += 20.0
+    if chr_ord_count >= 10:
+        score += 30.0
+    elif chr_ord_count >= 5:
+        score += 15.0
+    if high_entropy_literals >= 2:
+        score += 35.0
+    elif high_entropy_literals == 1:
+        score += 20.0
+    if dynamic_imports >= 3:
+        score += 25.0
+    if dynamic_exec >= 1:
+        score += 25.0
+    if reverse_slices >= 2:
+        score += 20.0
+    if hex_blobs >= 3:
+        score += 30.0
+    elif hex_blobs >= 1:
+        score += 15.0
+    if nested_lambdas >= 3:
+        score += 25.0
+    if density > 40.0 and lines <= 5:
+        score += 35.0
+    if id_entropy >= 5.0 and len(identifiers) >= 15:
+        score += 25.0
+    elif id_entropy >= 4.85 and len(identifiers) >= 15:
+        score += 10.0
+    if entropy >= 5.55:
+        score += 30.0
+    elif entropy >= 5.38:
+        score += 15.0
+    if score >= 60.0 or (entropy >= 5.5 and score >= 35.0):
+        verdict = 'HIGH'
+    elif score >= 35.0 or (entropy >= 5.38 and (score >= 15.0 or id_entropy >= 4.85)):
+        verdict = 'ELEVATED'
+    else:
+        verdict = 'NORMAL'
+    return (round(entropy, 4), verdict, score, high_entropy_literals)

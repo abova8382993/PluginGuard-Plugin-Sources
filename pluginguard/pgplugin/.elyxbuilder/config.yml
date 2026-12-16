@@ -1,0 +1,21 @@
+zipFormat: eaf
+source: pgplugin/src
+buildNameUncompiled: PluginGuard
+buildNameCompiled: PluginGuard
+ignoreAll:
+- pgplugin/.elyxbuilder/cache/*
+- pgplugin/model/*
+- model/*
+- pgplugin/model_backup_34/*
+- model_backup_34/*
+- pgplugin/res/native/host/*
+- res/native/host/*
+compilationIgnore:
+- pgplugin/src/main.py
+obfuscationConfig:
+  zlibCompression: false
+  junkCode: true
+  stringSplitting: true
+  loaderStub: false
+  loaderStubDynamic: false
+  loaderStubDynamicKey: null

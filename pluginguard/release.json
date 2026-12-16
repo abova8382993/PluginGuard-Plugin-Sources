@@ -1,0 +1,1361 @@
+{
+  "format": 1,
+  "plugin_version": "3.0",
+  "dex_sha256": "6abe7b65119dd2862a5ed77d55a461c6cbdb4b632fbe815bdcf04a13e32e9c05",
+  "archive": {
+    "name": "PluginGuard.elyx",
+    "bytes": 870690,
+    "sha256": "d80c654aa18cc2350c3f0afab3aff09395aabf36d3ca187d1b63b03169b21c9d"
+  },
+  "tools": {
+    "python": "3.11.18",
+    "python_build": "20261110",
+    "python_source": "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.11.18%2B20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+    "python_source_sha256": "3288c54cea3db350052019b3f8b558dd8a3da8afa6fda573f5fd2bcb37635b4a",
+    "zlib": "1.4",
+    "dex_zlib": "zlib-ng 2.3.3",
+    "dex_zlib_abi": "1.3.1.zlib-ng",
+    "dex_zlib_source": "https://codeload.github.com/zlib-ng/zlib-ng/tar.gz/refs/tags/2.3.3",
+    "dex_zlib_source_sha256": "f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1",
+    "dex_zlib_sha256": "e2698db83e69a5700563a0b89e9601ffe1e0d7809589739cace5beaf0fd25067",
+    "cython": "3.3.2",
+    "python_headers_sha256": "2963e98368ca0712f9dd9c2f206e5e8673379864da15b0a994edf55ae6a53ee9",
+    "ndk": "29.0.14206865",
+    "ndk_source": "https://dl.google.com/android/repository/android-ndk-r29-linux.zip",
+    "clang_sha256": "d326ed4fc4f71e5315b9ce388fc23ec792f81652ca7b29e66294de6ed2520844",
+    "lld_sha256": "9f7df260a1a6cd02e3274c1d57ff22b2745791b85fb38a958051ebcd31e42900",
+    "android_platform": "android-37.0",
+    "android_platform_revision": "2",
+    "android_platform_source": "https://dl.google.com/android/repository/platform-37.0_r02.zip",
+    "android_platform_source_sha256": "840b23e827f96e64aea4c89a1194aac3dc5f6bad37edb231c5c795d890330e8d",
+    "android_jar_sha256": "bf1b4387cc7ca94fc6ef684f040d9d16fbf16248e181819f020736ea2053f177",
+    "r8": "8.2.33",
+    "r8_sha256": "80c39a28bb66b64efc232d68ae554d59fe3838808738b4fe584884691cb1e5a3",
+    "cmdline_tools": "12.0",
+    "cmdline_tools_source": "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip",
+    "cmdline_tools_source_sha256": "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258",
+    "jdk_source": "https://archive.archlinux.org/packages/j/jdk17-openjdk/jdk17-openjdk-17.0.21.1.u2-1-x86_64.pkg.tar.zst",
+    "javac": "javac 17.0.21.1"
+  },
+  "optimize": 1,
+  "sources": {
+    "build_guard_dex/build_dex.py": "4593ea2c4dab8109338b73d2c01c06259d060b82f9b880dc2d59f8c704f2b7b7",
+    "build_guard_dex/src/de/robv/android/xposed/XC_MethodHook.java": "e26b36913bdcd23b25d705957c9a758228f82d8d81c9ff3c134c67d4fb6e92e7",
+    "build_guard_dex/src/de/robv/android/xposed/XposedBridge.java": "0e56ab3c52d176af6955b52e03c3cb4a5660e436c54450ebf9a7452bfb09ca4b",
+    "build_guard_dex/src/ni/dekma/plugin_guard/DexHookBridge.java": "d0808b52986c4dd1a458d0c49b11d30576a5a887623faa85045e2e227e6bf64c",
+    "build_guard_dex/src/ni/dekma/plugin_guard/PluginGuardHookBridge.java": "09b2f2979e47357a97b8a3940afcb8c75551f30450d2e586617ff4da57e47d79",
+    "build_guard_dex/src/ni/dekma/plugin_guard/PluginGuardHookCore.java": "daee1f64a75304d87f2bf72640738641a51f50e3c1f20aa06e426f412acafa21",
+    "build_guard_dex/src/ni/dekma/plugin_guard/SheetCallback.java": "93452d5f302c0400316d7eaba63665ab7a02739ba3481d5a8e1f4791bc0e78e7",
+    "build_guard_dex/src/ni/dekma/plugin_guard/VectorScannerBridge.java": "49eb1e4606734a951fe4c53d5b60a193a700fefddbd204ad716641a6cb6001e4",
+    "build_guard_dex/src/ni/dekma/plugin_guard/VectorScannerCore.java": "a485ade882ed412ca0af53feb6e741602fc24b29b645a68080ce6b7585853003",
+    "pluginguard/native/pg_accel/argus_ast.pxd": "965ba77323b2e18b53f5483fdcb23ab7a4106c439f1c3f0cfc73207c425bb3a0",
+    "pluginguard/native/pg_accel/pg_accel.cpp": "ac81befd413e9acf1bdb59ac1b3223c2b7fa13c0c31bb0ec5e92f6947390f6d2",
+    "pluginguard/native/pg_accel/pg_accel.h": "b42cffe0fe94b2209c9beb8a94f166ae5cdefa3d6ebdcc68dda54b38153637c9",
+    "pluginguard/native/pg_accel/pgo/argus.profdata": "a85fa8363891c92ee0c5630425c4432d75379008555ee5348f7dcf5bff9512ff",
+    "pluginguard/pgplugin/locales/strings_en.json": "000d9b34681fe5fabb82066620eb1924605868c20b00ce2b9ea25c7f6bd7ca95",
+    "pluginguard/pgplugin/locales/strings_ru.json": "0220bb9f0ded678cc47feb77bf1b95e01540dc55c1eedafce5aa23c3152aae13",
+    "pluginguard/pgplugin/metainfo.json": "72be62890c45a77eedcf1e2f39bc1b552d665b421ab3ae6a9cfa53f33db5c227",
+    "pluginguard/pgplugin/res/dex_bl.bin": "5fef4c944e1fb5ab28429ed6122c94fc2c96c2853952cf69274b68059c458cf3",
+    "pluginguard/pgplugin/res/fn_sec.bin": "0b8b31a3b99334e7a7d1f92c71d7180ff0db7da3a99792a200e9e8d3d2785bc7",
+    "pluginguard/pgplugin/res/icons/alert_mark.png": "08543f36757f60c5141f956d71dbc209f2e4bd59022b8ffeb2d680a3cc39ad43",
+    "pluginguard/pgplugin/res/icons/audit.png": "0de5034f92653c08767fae890ff973c85bf535783af4eea60610d4d531f91a03",
+    "pluginguard/pgplugin/res/icons/check.png": "85e2e782bc03c9160744874937c44dd4d8579da643072c9f951cb59c369c4356",
+    "pluginguard/pgplugin/res/icons/check_mark.png": "093bff67081e08944e965a9b50da92e6a3f0cde66d28847e0153ba87c8af3cf5",
+    "pluginguard/pgplugin/res/icons/chevron_down.png": "47836a78650a73f03d792a7a4cfce0cd2a17829512e85a116fb9c6e501465262",
+    "pluginguard/pgplugin/res/icons/chevron_right.png": "e822dba01d84e28d31d95c81fb4b57564bb0cf0245855668c0d95a7643eec897",
+    "pluginguard/pgplugin/res/icons/chevron_up.png": "cdadc7f6296089108100a018ca2f195a088121b897933f6acada08db1348cd84",
+    "pluginguard/pgplugin/res/icons/code.png": "05c2c16d334757a14693e8565a5190a940fea2f1d601310730b41f4122e2cd8e",
+    "pluginguard/pgplugin/res/icons/copy.png": "bb6f24b17d29b0edbbb44b99e83e1fa765aba24288e09b8d95921151a4a29ae2",
+    "pluginguard/pgplugin/res/icons/critical.png": "8661ef87a9fa7ef42980d418040b8e33ee604f0e71928aade69902954fa684dc",
+    "pluginguard/pgplugin/res/icons/folder.png": "5fdbc5469123b3be371e49eae74c1a5c02217c0608a8dd295f76bdc3e9b78d6d",
+    "pluginguard/pgplugin/res/icons/info.png": "017b91911cf2817a1216105512f6ccb7bd21ced56653f752b56d769cfe0f23f2",
+    "pluginguard/pgplugin/res/icons/shield_alert.png": "6ab68a18dd0476060ed4a811b6ccb7710bc95b35b4513349cdd07712e4eeede6",
+    "pluginguard/pgplugin/res/icons/shield_check.png": "e2f4266e61c4d53d1f3356d772e6a5083a6c1d5156773b69ed52c6813a2f1822",
+    "pluginguard/pgplugin/res/icons/warning.png": "76bc968ec818e613825ddbe5179c6ce229e005d8192992ccefb7ce3da18fe922",
+    "pluginguard/pgplugin/res/public_key.pem": "3dbae96b02bfda479c12ee86dc95fbfa2c29fe504beda2fce1a1dbf4839fb819",
+    "pluginguard/pgplugin/res/rules.bin": "8f1b68c6fb74840b11638b957022bf15e2ca3f13af6f4671e0af6b90151d8623",
+    "pluginguard/pgplugin/res/str_sec.bin": "e3640224748b865221a1570a0585e36bbe2ad4eb380578d7d6f951ccb6d56282",
+    "pluginguard/pgplugin/res/verdicts_en.json": "9879896a633a94f5e8bfc6a5acf0bfdd2b6e818fa32c05369aebe1c0d09864ed",
+    "pluginguard/pgplugin/res/verdicts_ru.json": "2b3ef36f36c030408114d0efa27e2e73f4dd83ce4d49caf86700247e00c31027",
+    "pluginguard/pgplugin/src/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "pluginguard/pgplugin/src/compat/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "pluginguard/pgplugin/src/compat/dex_bridge.py": "e9da8e39ea3cdfcc1850b83654473d7b9274b5a3483a0689f39e184463cfe1b8",
+    "pluginguard/pgplugin/src/compat/reflection.py": "1e5c58992ef33d17de33ec0d8511e277476d73830e852fcd2cf39948cd4905fe",
+    "pluginguard/pgplugin/src/core/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "pluginguard/pgplugin/src/core/accel.py": "8f734db6b06fa7dadc00ec66d4500bb4b08c16dbb1b8f7a177c764b66723db37",
+    "pluginguard/pgplugin/src/core/ast_eval.py": "a03fe7cd718c082296012858db026d39aebe12d2a05ede79f8bbf210e7221621",
+    "pluginguard/pgplugin/src/core/ast_fold.py": "d34fab1b62784d08a085d798804026c90aba3ea794647c1e528b067a92555e3e",
+    "pluginguard/pgplugin/src/core/ast_walk.py": "75395d6aa2088b814b2d8506b57058144ddffc90fc0a4c34dfd81dcefac106e5",
+    "pluginguard/pgplugin/src/core/bin_probe.py": "e217141abefa66e5ed76e5f820912fb467216875d873403d5143d4f1dafb4444",
+    "pluginguard/pgplugin/src/core/binary_scanner.py": "0b709f8492a06ab93de3d65a1f049936e18cee4b9df4ea6fd3164c0df03e071e",
+    "pluginguard/pgplugin/src/core/cache_db.py": "40e8e1959995da3946a66e68cef6f29888606a8cfafe1928bd0fd97b361b2907",
+    "pluginguard/pgplugin/src/core/const_prop.py": "9709cdaec852155ecd2d461fc37d9451643fee635fd7dcf820128ed38945d49e",
+    "pluginguard/pgplugin/src/core/deobfuscator.py": "44af46fa14a6b3158efef9f6cc211d1dd86a2b22afa80245d7eafac0ad9fb2c6",
+    "pluginguard/pgplugin/src/core/elfscan.py": "cac9a06fb96274e21a61f6202c887c8cc7a48d221b3fbccb4859c66c1dff7bd9",
+    "pluginguard/pgplugin/src/core/elyx_scanner.py": "0c4b1b794a19269fa8adbd70ed3fc994a71fa5de058aa919b006252dc7880f9a",
+    "pluginguard/pgplugin/src/core/model_store.py": "f58a567f48b57435f37868059409af39f8c9c6abe20c916bf5ae35b58a0696da",
+    "pluginguard/pgplugin/src/core/pyc_dis.py": "536e7048cadc5086f968216214ff60e55f7f2e2ee2267824eb3e40e41f0dbd58",
+    "pluginguard/pgplugin/src/core/recovery.py": "b07a8d5f2a3142993d81abaff62da5f3b9ddabe0b537b0c5ae9ec2c937cb4110",
+    "pluginguard/pgplugin/src/core/sec_kw.py": "c5bfdb1178306f412d758294805cfe531a394e3211cbbc95c883ec35514e97de",
+    "pluginguard/pgplugin/src/core/signature.py": "998b58e730238aae6cf89044e7a83b5b4e744252ece01c7482014de1ff23802c",
+    "pluginguard/pgplugin/src/core/so_rules.py": "5745e6865e428b0cc3891cb92aea69170289ff9ebe2efca13d027003b30f277c",
+    "pluginguard/pgplugin/src/core/static_scanner.py": "81198a8130c7bd2b08854fbaf9e5c5aa49f23dbf09bc536dab1f8980cde449ef",
+    "pluginguard/pgplugin/src/core/taint_flow.py": "9bd437390b17a6c1853fcd09c0ea623ed1f9aa53811dbdf15e4adb24b2083ce4",
+    "pluginguard/pgplugin/src/core/vec_fe.py": "f64f970016c33522fc4df896a379814e76177936de169a857d20c26814d927a6",
+    "pluginguard/pgplugin/src/hooks/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "pluginguard/pgplugin/src/hooks/install_sheet.py": "d2b415b4298555845186c5e35fa213954cac6b6be8c28ea6d0dfc5c829657d09",
+    "pluginguard/pgplugin/src/hooks/message_hook.py": "8c1a51c9c0a1c8b7c600cd9052b1e165de5f37432b9fb9d3f64b80f7fd258779",
+    "pluginguard/pgplugin/src/hooks/sheet_state.py": "72a090d92da76b733323781b61b240ac40fa2721784b975312db8a2eb661c9a1",
+    "pluginguard/pgplugin/src/main.py": "022496ed6523fb091d563baaa776d1a73f01f5a715a5392bea8a53b21c006ae6",
+    "pluginguard/pgplugin/src/methods.py": "1da2ec7b0e2b80d11c2c08e30facbc8fda8997e40275472e3ab9a1325f8f9c71",
+    "pluginguard/pgplugin/src/mixins/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "pluginguard/pgplugin/src/mixins/cache_mixin.py": "a8e966bdbad0b3d61f732da8c2ce31bdcb917f7ff739bb403d68b1e58e25a3c2",
+    "pluginguard/pgplugin/src/mixins/compat_mixin.py": "e4605353ab2ee3371f091e31ac8d1aa8165c98c88bcc4ded0625abd620e2e023",
+    "pluginguard/pgplugin/src/mixins/hook_mixin.py": "d8500453265013cb282e1cc39fa3510eafb49bceaa76de853e20a6c9ceac3123",
+    "pluginguard/pgplugin/src/mixins/model_mixin.py": "2ca44d389a8e66491e350dc0f95c0834605ca7ac1664acbe21b3b5a0a90a6a6b",
+    "pluginguard/pgplugin/src/mixins/scanner_mixin.py": "c620e32340382da7977eaba6c5fd62be141624891f2d78560ceefe73ddf70ca5",
+    "pluginguard/pgplugin/src/mixins/settings_mixin.py": "7964a6fd1de04c4032a70a1357e65f59b1cd23374d368af0b20b6767543af0e0",
+    "pluginguard/pgplugin/src/mixins/ui_mixin.py": "9cdf15e64c154ddfc452b783886e7a919ee3177c92da326ced1762116e8b0139",
+    "pluginguard/pgplugin/src/views/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "pluginguard/pgplugin/src/views/payload_viewer.py": "88303e9e4a955b10f290fbaeb7021d2935bddc5982b7bc12891d24619056fba9",
+    "pluginguard/pgplugin/src/views/report_sheet.py": "654871041cebc0cc55a807112f6d191e54b63c05327946960926783e52653f26",
+    "pluginguard/pgplugin/src/views/styling.py": "b546cc0a5374b5d973c6f7bc47ec73e74dbf9877dea3058a94a4d3e815534b86",
+    "pluginguard/refmap.json": "3ec1a5ffd5c3570cd9ac5d032cf931bc06155a67ee7d88d6511fcc5a009d502e",
+    "pluginguard/scripts/build_native.sh": "cd7d233c24559927912b76d90a489cc13fce24af60c6f8f8b713f52f2887e903"
+  },
+  "zip_defaults": {
+    "compress_type": 8,
+    "create_system": 3,
+    "create_version": 20,
+    "extract_version": 20,
+    "reserved": 0,
+    "flag_bits": 0,
+    "volume": 0,
+    "internal_attr": 0,
+    "external_attr": 2175008768
+  },
+  "entries": [
+    {
+      "name": "refmap.json",
+      "date_time": [
+        2026,
+        11,
+        1,
+        16,
+        8,
+        24
+      ],
+      "bytes": 180,
+      "sha256": "3ec1a5ffd5c3570cd9ac5d032cf931bc06155a67ee7d88d6511fcc5a009d502e"
+    },
+    {
+      "name": "pgplugin/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/metainfo.json",
+      "date_time": [
+        2026,
+        12,
+        13,
+        13,
+        39,
+        50
+      ],
+      "bytes": 212,
+      "sha256": "72be62890c45a77eedcf1e2f39bc1b552d665b421ab3ae6a9cfa53f33db5c227"
+    },
+    {
+      "name": "pgplugin/locales/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/locales/strings_en.json",
+      "date_time": [
+        2026,
+        12,
+        15,
+        12,
+        55,
+        16
+      ],
+      "bytes": 15288,
+      "sha256": "000d9b34681fe5fabb82066620eb1924605868c20b00ce2b9ea25c7f6bd7ca95"
+    },
+    {
+      "name": "pgplugin/locales/strings_ru.json",
+      "date_time": [
+        2026,
+        12,
+        15,
+        12,
+        55,
+        16
+      ],
+      "bytes": 21596,
+      "sha256": "0220bb9f0ded678cc47feb77bf1b95e01540dc55c1eedafce5aa23c3152aae13"
+    },
+    {
+      "name": "pgplugin/model/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/model/scan_cache/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/res/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/res/bridge.dex.gz",
+      "date_time": [
+        2026,
+        12,
+        2,
+        23,
+        43,
+        8
+      ],
+      "bytes": 22714,
+      "sha256": "bd34351bc974eadf1d75bceae0ab55f3564e6e67ea8f6eb3645c6f3dada090e0"
+    },
+    {
+      "name": "pgplugin/res/dex_bl.bin",
+      "date_time": [
+        2026,
+        11,
+        1,
+        17,
+        18,
+        26
+      ],
+      "bytes": 1449,
+      "sha256": "5fef4c944e1fb5ab28429ed6122c94fc2c96c2853952cf69274b68059c458cf3"
+    },
+    {
+      "name": "pgplugin/res/fn_sec.bin",
+      "date_time": [
+        2026,
+        11,
+        1,
+        17,
+        18,
+        26
+      ],
+      "bytes": 611,
+      "sha256": "0b8b31a3b99334e7a7d1f92c71d7180ff0db7da3a99792a200e9e8d3d2785bc7"
+    },
+    {
+      "name": "pgplugin/res/public_key.pem",
+      "date_time": [
+        2026,
+        10,
+        9,
+        18,
+        17,
+        18
+      ],
+      "bytes": 460,
+      "sha256": "3dbae96b02bfda479c12ee86dc95fbfa2c29fe504beda2fce1a1dbf4839fb819"
+    },
+    {
+      "name": "pgplugin/res/rules.bin",
+      "date_time": [
+        2026,
+        12,
+        1,
+        13,
+        58,
+        58
+      ],
+      "bytes": 9749,
+      "sha256": "8f1b68c6fb74840b11638b957022bf15e2ca3f13af6f4671e0af6b90151d8623"
+    },
+    {
+      "name": "pgplugin/res/str_sec.bin",
+      "date_time": [
+        2026,
+        11,
+        1,
+        17,
+        18,
+        26
+      ],
+      "bytes": 518,
+      "sha256": "e3640224748b865221a1570a0585e36bbe2ad4eb380578d7d6f951ccb6d56282"
+    },
+    {
+      "name": "pgplugin/res/verdicts_ru.json",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        19,
+        48
+      ],
+      "bytes": 25119,
+      "sha256": "2b3ef36f36c030408114d0efa27e2e73f4dd83ce4d49caf86700247e00c31027"
+    },
+    {
+      "name": "pgplugin/res/verdicts_en.json",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        19,
+        48
+      ],
+      "bytes": 17121,
+      "sha256": "9879896a633a94f5e8bfc6a5acf0bfdd2b6e818fa32c05369aebe1c0d09864ed"
+    },
+    {
+      "name": "pgplugin/res/native/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/res/native/arm64-v8a/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/res/native/arm64-v8a/argus_ast.so",
+      "date_time": [
+        2026,
+        12,
+        15,
+        11,
+        10,
+        56
+      ],
+      "bytes": 375632,
+      "sha256": "e1d23cc3ca86450b106a72670d8dec04e7b2c1993d7b5769fdb9ad2f2c6306ca",
+      "zip": {
+        "external_attr": 2179792896
+      }
+    },
+    {
+      "name": "pgplugin/res/native/arm64-v8a/libargusaccellib.so",
+      "date_time": [
+        2026,
+        12,
+        15,
+        13,
+        23,
+        10
+      ],
+      "bytes": 73400,
+      "sha256": "0d34e935dbd92c99d793e046acecfe313a2e18c1afb04affd1856ab9c54da32e",
+      "zip": {
+        "external_attr": 2179792896
+      }
+    },
+    {
+      "name": "pgplugin/res/icons/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/res/icons/copy.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 850,
+      "sha256": "bb6f24b17d29b0edbbb44b99e83e1fa765aba24288e09b8d95921151a4a29ae2"
+    },
+    {
+      "name": "pgplugin/res/icons/shield_check.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 2189,
+      "sha256": "e2f4266e61c4d53d1f3356d772e6a5083a6c1d5156773b69ed52c6813a2f1822"
+    },
+    {
+      "name": "pgplugin/res/icons/shield_alert.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 2065,
+      "sha256": "6ab68a18dd0476060ed4a811b6ccb7710bc95b35b4513349cdd07712e4eeede6"
+    },
+    {
+      "name": "pgplugin/res/icons/check.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 2314,
+      "sha256": "85e2e782bc03c9160744874937c44dd4d8579da643072c9f951cb59c369c4356"
+    },
+    {
+      "name": "pgplugin/res/icons/check_mark.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 824,
+      "sha256": "093bff67081e08944e965a9b50da92e6a3f0cde66d28847e0153ba87c8af3cf5"
+    },
+    {
+      "name": "pgplugin/res/icons/alert_mark.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 605,
+      "sha256": "08543f36757f60c5141f956d71dbc209f2e4bd59022b8ffeb2d680a3cc39ad43"
+    },
+    {
+      "name": "pgplugin/res/icons/warning.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 1922,
+      "sha256": "76bc968ec818e613825ddbe5179c6ce229e005d8192992ccefb7ce3da18fe922"
+    },
+    {
+      "name": "pgplugin/res/icons/critical.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 2200,
+      "sha256": "8661ef87a9fa7ef42980d418040b8e33ee604f0e71928aade69902954fa684dc"
+    },
+    {
+      "name": "pgplugin/res/icons/info.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 2197,
+      "sha256": "017b91911cf2817a1216105512f6ccb7bd21ced56653f752b56d769cfe0f23f2"
+    },
+    {
+      "name": "pgplugin/res/icons/code.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 1330,
+      "sha256": "05c2c16d334757a14693e8565a5190a940fea2f1d601310730b41f4122e2cd8e"
+    },
+    {
+      "name": "pgplugin/res/icons/audit.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 524,
+      "sha256": "0de5034f92653c08767fae890ff973c85bf535783af4eea60610d4d531f91a03"
+    },
+    {
+      "name": "pgplugin/res/icons/chevron_down.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 448,
+      "sha256": "47836a78650a73f03d792a7a4cfce0cd2a17829512e85a116fb9c6e501465262"
+    },
+    {
+      "name": "pgplugin/res/icons/chevron_up.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 445,
+      "sha256": "cdadc7f6296089108100a018ca2f195a088121b897933f6acada08db1348cd84"
+    },
+    {
+      "name": "pgplugin/res/icons/chevron_right.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 458,
+      "sha256": "e822dba01d84e28d31d95c81fb4b57564bb0cf0245855668c0d95a7643eec897"
+    },
+    {
+      "name": "pgplugin/res/icons/folder.png",
+      "date_time": [
+        2026,
+        12,
+        3,
+        18,
+        37,
+        14
+      ],
+      "bytes": 601,
+      "sha256": "5fdbc5469123b3be371e49eae74c1a5c02217c0608a8dd295f76bdc3e9b78d6d"
+    },
+    {
+      "name": "pgplugin/src/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/src/main.py",
+      "date_time": [
+        2026,
+        12,
+        13,
+        14,
+        7,
+        34
+      ],
+      "bytes": 9490,
+      "sha256": "022496ed6523fb091d563baaa776d1a73f01f5a715a5392bea8a53b21c006ae6"
+    },
+    {
+      "name": "pgplugin/src/methods.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 29627,
+      "sha256": "e91ea53b1601bc96d9906a500d679129f9741cc8f40806f0c9431951cab0812a",
+      "source_mtime": 1797158776
+    },
+    {
+      "name": "pgplugin/src/__init__.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 120,
+      "sha256": "aab9e44f70bd97dd00578f7ffe7b05c4182c7f2d7f8f6fcab20e9e78c1ad97b5",
+      "source_mtime": 1794660022
+    },
+    {
+      "name": "pgplugin/src/compat/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/src/compat/dex_bridge.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 12636,
+      "sha256": "78c725575b372772c4dd58bd46586807253e8565a2d2d517fa07b8802d74b3bf",
+      "source_mtime": 1796636661
+    },
+    {
+      "name": "pgplugin/src/compat/reflection.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 16048,
+      "sha256": "2361b1bc5c7607d5f34ceaf7477808bb2fa1f6d2e99c9c80d4c49aacffd0a8f5",
+      "source_mtime": 1794660022
+    },
+    {
+      "name": "pgplugin/src/compat/__init__.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 127,
+      "sha256": "8b19c371ece39599bba6c00c22ed41be7185bd36bf069ecd3c89ab898efec981",
+      "source_mtime": 1794660022
+    },
+    {
+      "name": "pgplugin/src/core/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/src/core/accel.pyc",
+      "date_time": [
+        2026,
+        12,
+        14,
+        23,
+        56,
+        36
+      ],
+      "bytes": 23207,
+      "sha256": "f4b87d6b8240b8ae04a843676b35d54c65fe4bb4e2006b83b8fd2bcf6c7ff24b",
+      "source_mtime": 1797280963
+    },
+    {
+      "name": "pgplugin/src/core/ast_eval.pyc",
+      "date_time": [
+        2026,
+        12,
+        15,
+        11,
+        11,
+        20
+      ],
+      "bytes": 44787,
+      "sha256": "80b343d888fc1d536fc7f9d26f28173c24c003249ee4c10f264c2504d82b23bc",
+      "source_mtime": 1797322245
+    },
+    {
+      "name": "pgplugin/src/core/ast_fold.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 15627,
+      "sha256": "4f81e1d6a90294382fcf578823d55ff2d05cf187db87be5c8ca6f00282769f6c",
+      "source_mtime": 1797166701
+    },
+    {
+      "name": "pgplugin/src/core/binary_scanner.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 34098,
+      "sha256": "d03b8156bcef4a6ab331e7ea4c6780f2ca4862d7e65b0142f3d64b5817461a9b",
+      "source_mtime": 1796308732
+    },
+    {
+      "name": "pgplugin/src/core/cache_db.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 41652,
+      "sha256": "39f702c421cb7cf66504e14c644cd7eddb67f220a1f1ea6f57903c467d7abde4",
+      "source_mtime": 1797189467
+    },
+    {
+      "name": "pgplugin/src/core/const_prop.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 9554,
+      "sha256": "1bf7541aaae2e1584a43033ad4092787013051278efee38fb68ea49148011667",
+      "source_mtime": 1797166701
+    },
+    {
+      "name": "pgplugin/src/core/deobfuscator.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 74975,
+      "sha256": "8e7cfcf6adb1f1effbe56baa3bebb0d6103e3ca4ae18df606d770f6b571a5ee9",
+      "source_mtime": 1797166725
+    },
+    {
+      "name": "pgplugin/src/core/elfscan.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 16873,
+      "sha256": "eb436b0cc4d23845a94333c717cfaddcccb054145a081d7e47bd5acfd1d87731",
+      "source_mtime": 1796308058
+    },
+    {
+      "name": "pgplugin/src/core/elyx_scanner.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 57806,
+      "sha256": "8212c14daeae6792e1a328afee2732b0c962d7e655e911188c2a50a7f351d41a",
+      "source_mtime": 1797190037
+    },
+    {
+      "name": "pgplugin/src/core/model_store.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 26991,
+      "sha256": "820ca13c85f5b75af58f520930395c1eddf71399b5adde5acebf752eea53a5cf",
+      "source_mtime": 1797160205
+    },
+    {
+      "name": "pgplugin/src/core/pyc_dis.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 35509,
+      "sha256": "1649e7c16db267adf64eab66805770461aa010ae384d70f1bee446bcea4df739",
+      "source_mtime": 1796634509
+    },
+    {
+      "name": "pgplugin/src/core/sec_kw.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 935,
+      "sha256": "1e2ccd8485262f42aedf4b21d269f8c9211a9b5f9eb2bbe6afb5183b01460d4a",
+      "source_mtime": 1794591978
+    },
+    {
+      "name": "pgplugin/src/core/signature.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 18981,
+      "sha256": "eb0a3a8e3774ed6c9194739b5f6b4bc88fd49ba708e146cb060f345bb491a4ab",
+      "source_mtime": 1796324637
+    },
+    {
+      "name": "pgplugin/src/core/so_rules.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 20945,
+      "sha256": "bc366276ed98984bf0644a2de3759007468588998fbd0390985e1a643eb7e9e9",
+      "source_mtime": 1796308869
+    },
+    {
+      "name": "pgplugin/src/core/static_scanner.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 163813,
+      "sha256": "1e9862fe3235ba1012ff88d0e7a4c4ec2687eb5135242ef9ae5ba08df090349c",
+      "source_mtime": 1797189932
+    },
+    {
+      "name": "pgplugin/src/core/taint_flow.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 31550,
+      "sha256": "f1eb5b5669a8db90c48faa9ab9584c9d3c7d5cc1f12294f6e0ee40c362d5c58a",
+      "source_mtime": 1797162441
+    },
+    {
+      "name": "pgplugin/src/core/__init__.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 125,
+      "sha256": "8c4b97812b03ed3ebb1b13515652eb6b69b284d118848671209b5d745db79430",
+      "source_mtime": 1794660022
+    },
+    {
+      "name": "pgplugin/src/core/vec_fe.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 116621,
+      "sha256": "8c4705eae34c880c3621582c11524edf91c9b3a91468d280e038d6aafcf37f95",
+      "source_mtime": 1797166701
+    },
+    {
+      "name": "pgplugin/src/core/bin_probe.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 98065,
+      "sha256": "07c46988bbc52fa52ec2470e5dce9ffee9656d589fab07df04479928955d8e49",
+      "source_mtime": 1797164868
+    },
+    {
+      "name": "pgplugin/src/core/ast_walk.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 3439,
+      "sha256": "2462d87b28b420d4daa66f7ed53a2894dad0d603d16d0d58b83a84a8df86625c",
+      "source_mtime": 1797166701
+    },
+    {
+      "name": "pgplugin/src/core/recovery.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 12988,
+      "sha256": "b6971e1d133927fb4e8e6aaec8e21da0f5e58ccb604aac59e3f07a39556d6ad7",
+      "source_mtime": 1797190057
+    },
+    {
+      "name": "pgplugin/src/hooks/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/src/hooks/install_sheet.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 63836,
+      "sha256": "7be6e5b88e16599ba1a328100e99f4db564494f2d2b6a28d31407d85dec69fcb",
+      "source_mtime": 1797156991
+    },
+    {
+      "name": "pgplugin/src/hooks/message_hook.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 14555,
+      "sha256": "4ece68762abe581e8284e3ad9dde393e1a0bd3c240a7404ffdf2cf740adf1fa2",
+      "source_mtime": 1797160205
+    },
+    {
+      "name": "pgplugin/src/hooks/sheet_state.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 1046,
+      "sha256": "da866053af4437ac69cf5d226ee633b00a910644f1be96c9b0dfa9ac1b53d02c",
+      "source_mtime": 1796324630
+    },
+    {
+      "name": "pgplugin/src/hooks/__init__.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 126,
+      "sha256": "f30a6c7ce257b3f795c983b10cfe9164d940ff0ba6469ecf53209202d2cc502a",
+      "source_mtime": 1794660022
+    },
+    {
+      "name": "pgplugin/src/mixins/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/src/mixins/cache_mixin.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 1072,
+      "sha256": "e6d13c3bd36f624c7a6be302450080245c2abebd143ead4fce642b7759ade51b",
+      "source_mtime": 1794660022
+    },
+    {
+      "name": "pgplugin/src/mixins/compat_mixin.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 1181,
+      "sha256": "ffff7d91e9ced290553dacdd512ac0b696040a6950f240877e3279c093edb2d5",
+      "source_mtime": 1794660022
+    },
+    {
+      "name": "pgplugin/src/mixins/hook_mixin.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 1790,
+      "sha256": "f5242f7c670f0a7a68041eb09bb764fa494d4ead0ae083eb6288da0a1e17a9a8",
+      "source_mtime": 1796324950
+    },
+    {
+      "name": "pgplugin/src/mixins/model_mixin.pyc",
+      "date_time": [
+        2026,
+        12,
+        14,
+        23,
+        56,
+        36
+      ],
+      "bytes": 29710,
+      "sha256": "d43b8e686ac1bafa47d2334dbe041bb72ebabac116bd6896193ccb4bededf079",
+      "source_mtime": 1797280963
+    },
+    {
+      "name": "pgplugin/src/mixins/scanner_mixin.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 3571,
+      "sha256": "317209a8243b557d3fa20e3cc559e2731c6c67791e1dd1b0e5390adf4ec78eeb",
+      "source_mtime": 1797160054
+    },
+    {
+      "name": "pgplugin/src/mixins/settings_mixin.pyc",
+      "date_time": [
+        2026,
+        12,
+        15,
+        11,
+        11,
+        20
+      ],
+      "bytes": 12397,
+      "sha256": "914e1762fb09798fdeaa28754769dcf4091dbfc7d03e9ce81417507ab10d5f17",
+      "source_mtime": 1797322124
+    },
+    {
+      "name": "pgplugin/src/mixins/ui_mixin.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 1623,
+      "sha256": "b29050779e79453bf87b3c309b7d8db929d2a9847d895f2bc6c06aa0dce024d8",
+      "source_mtime": 1794660022
+    },
+    {
+      "name": "pgplugin/src/mixins/__init__.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 127,
+      "sha256": "1f92bdaae1ba865d9d5f78de0a938d3907374a11df268762206e113c8fc0e55b",
+      "source_mtime": 1794660022
+    },
+    {
+      "name": "pgplugin/src/views/",
+      "date_time": [
+        1980,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "zip": {
+        "compress_type": 0,
+        "external_attr": 25165824
+      }
+    },
+    {
+      "name": "pgplugin/src/views/payload_viewer.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 83229,
+      "sha256": "574e5c800c564550a7b1ca616811f83407b3ecd1fde0ca84c033c46618364803",
+      "source_mtime": 1796571843
+    },
+    {
+      "name": "pgplugin/src/views/report_sheet.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 172492,
+      "sha256": "4b6f82f5b164bdeedf37b039e4ad9facb3ae301782952cb10bb2418c613fe55a",
+      "source_mtime": 1797190057
+    },
+    {
+      "name": "pgplugin/src/views/styling.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 158964,
+      "sha256": "adc9538af5a4a6b3f38d41c2785f54caa949955b1c65bd91ecb4a0561c621272",
+      "source_mtime": 1797160205
+    },
+    {
+      "name": "pgplugin/src/views/__init__.pyc",
+      "date_time": [
+        2026,
+        12,
+        13,
+        22,
+        28,
+        32
+      ],
+      "bytes": 126,
+      "sha256": "c3f82ce04f0730ebc098f3a9034e323f11f25af192ff4abb0df82408ef710076",
+      "source_mtime": 1794660022
+    }
+  ]
+}
