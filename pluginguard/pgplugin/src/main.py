@@ -25,7 +25,7 @@ __description__ = 'Plugin security scanner. Detects hidden and malicious code vi
 __author__ = '@dekma0091 && @DefinitelyNotDekma'
 __version__ = '3.1'
 __icon__ = 'pixelcamera/21'
-__min_version__ = '12.10.6'
+__min_version__ = '13.1.1'
 
 class PluginGuard(ScannerMixin, UIMixin, HookMixin, CacheMixin, CompatMixin, ModelMixin, SettingsMixin, BasePlugin):
 
