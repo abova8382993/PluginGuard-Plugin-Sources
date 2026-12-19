@@ -11,6 +11,12 @@ static void pool_stop(void);
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #endif
+#if defined(__aarch64__) && defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP_ASIMDDP
+#define HWCAP_ASIMDDP (1UL << 20)
+#endif
+#endif
 #if defined(__ARM_FEATURE_CRC32) || (defined(__aarch64__) && !defined(_MSC_VER))
 #include <arm_acle.h>
 #endif
@@ -1341,6 +1347,61 @@ static inline int32_t dot_i8_v4(const int8_t* a, const int8_t* b, int n){
     return sum;
 }
 
+#if defined(__aarch64__) && defined(__linux__)
+static int g_has_sdot = -1;
+
+static inline int pg_has_sdot(void){
+    int v = __atomic_load_n(&g_has_sdot, __ATOMIC_RELAXED);
+    if(v >= 0) return v;
+    v = (getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0 ? 1 : 0;
+    __atomic_store_n(&g_has_sdot, v, __ATOMIC_RELAXED);
+    return v;
+}
+
+__attribute__((target("dotprod"), noinline))
+static void v4_scan_sdot(const int8_t* zq, const int8_t* Zc, int nc, const int8_t* Zm, int nm, int proj_d, int32_t top5[5], int32_t* mmax_out){
+    for(int r = 0; r < nc; r++){
+        const int8_t* b = Zc + (size_t)r * (size_t)proj_d;
+        int i = 0;
+        int32x4_t acc0 = vdupq_n_s32(0);
+        int32x4_t acc1 = vdupq_n_s32(0);
+        for(; i + 32 <= proj_d; i += 32){
+            acc0 = vdotq_s32(acc0, vld1q_s8(zq + i), vld1q_s8(b + i));
+            acc1 = vdotq_s32(acc1, vld1q_s8(zq + i + 16), vld1q_s8(b + i + 16));
+        }
+        for(; i + 16 <= proj_d; i += 16){
+            acc0 = vdotq_s32(acc0, vld1q_s8(zq + i), vld1q_s8(b + i));
+        }
+        int32_t d = vaddvq_s32(vaddq_s32(acc0, acc1));
+        for(; i < proj_d; i++) d += (int32_t)zq[i] * (int32_t)b[i];
+        if(d > top5[0]){
+            top5[0] = d;
+            for(int k = 0; k < 4 && top5[k] > top5[k + 1]; k++){
+                int32_t tmp = top5[k]; top5[k] = top5[k + 1]; top5[k + 1] = tmp;
+            }
+        }
+    }
+    int32_t mmax = INT32_MIN;
+    for(int r = 0; r < nm; r++){
+        const int8_t* b = Zm + (size_t)r * (size_t)proj_d;
+        int i = 0;
+        int32x4_t acc0 = vdupq_n_s32(0);
+        int32x4_t acc1 = vdupq_n_s32(0);
+        for(; i + 32 <= proj_d; i += 32){
+            acc0 = vdotq_s32(acc0, vld1q_s8(zq + i), vld1q_s8(b + i));
+            acc1 = vdotq_s32(acc1, vld1q_s8(zq + i + 16), vld1q_s8(b + i + 16));
+        }
+        for(; i + 16 <= proj_d; i += 16){
+            acc0 = vdotq_s32(acc0, vld1q_s8(zq + i), vld1q_s8(b + i));
+        }
+        int32_t d = vaddvq_s32(vaddq_s32(acc0, acc1));
+        for(; i < proj_d; i++) d += (int32_t)zq[i] * (int32_t)b[i];
+        if(d > mmax) mmax = d;
+    }
+    *mmax_out = mmax;
+}
+#endif
+
 static void eval_v4_one(const uint8_t* sp_ptr, int nnz, int wdim, int is_plugin, float* out3){
     int proj_d = g_v4_proj;
     float proj[256];
@@ -1373,6 +1434,26 @@ static void eval_v4_one(const uint8_t* sp_ptr, int nnz, int wdim, int is_plugin,
     int nc = is_plugin ? g_v4_pcr : rows;
     int nm = is_plugin ? g_v4_pmr : mrows;
     int32_t top5[5] = {INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN};
+    int32_t mmax = INT32_MIN;
+#if defined(__aarch64__) && defined(__linux__)
+    if(pg_has_sdot()){
+        v4_scan_sdot(zq, Zc, nc, Zm, nm, proj_d, top5, &mmax);
+    }else{
+        for(int r = 0; r < nc; r++){
+            int32_t d = dot_i8_v4(zq, Zc + (size_t)r * (size_t)proj_d, proj_d);
+            if(d > top5[0]){
+                top5[0] = d;
+                for(int k = 0; k < 4 && top5[k] > top5[k + 1]; k++){
+                    int32_t tmp = top5[k]; top5[k] = top5[k + 1]; top5[k + 1] = tmp;
+                }
+            }
+        }
+        for(int r = 0; r < nm; r++){
+            int32_t d = dot_i8_v4(zq, Zm + (size_t)r * (size_t)proj_d, proj_d);
+            if(d > mmax) mmax = d;
+        }
+    }
+#else
     for(int r = 0; r < nc; r++){
         int32_t d = dot_i8_v4(zq, Zc + (size_t)r * (size_t)proj_d, proj_d);
         if(d > top5[0]){
@@ -1382,17 +1463,17 @@ static void eval_v4_one(const uint8_t* sp_ptr, int nnz, int wdim, int is_plugin,
             }
         }
     }
+    for(int r = 0; r < nm; r++){
+        int32_t d = dot_i8_v4(zq, Zm + (size_t)r * (size_t)proj_d, proj_d);
+        if(d > mmax) mmax = d;
+    }
+#endif
     int used = nc < 5 ? nc : 5;
     float clean_t5 = 0.0f;
     if(used > 0){
         double s5 = 0.0;
         for(int k = 5 - used; k < 5; k++) s5 += (double)top5[k];
         clean_t5 = (float)(s5 / ((double)used * 16129.0));
-    }
-    int32_t mmax = INT32_MIN;
-    for(int r = 0; r < nm; r++){
-        int32_t d = dot_i8_v4(zq, Zm + (size_t)r * (size_t)proj_d, proj_d);
-        if(d > mmax) mmax = d;
     }
     float mal_max = (nm > 0 && mmax != INT32_MIN) ? (float)((double)mmax / 16129.0) : -1.0f;
     out3[0] = clean_t5;

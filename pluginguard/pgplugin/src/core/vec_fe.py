@@ -780,7 +780,15 @@ def _call_str(node: ast.AST) -> str:
     return ""
 
 
-def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tags: Dict[str, Set[str]], classify_name=classify_token):
+_WL1_TYPES = frozenset(("FunctionDef", "AsyncFunctionDef", "ClassDef", "Try", "If", "While", "For", "With", "Call", "Assign", "BinOp"))
+_SKIP_CHILD_TYPES = frozenset(("Load", "Store", "Del", "arguments"))
+_API_PREFIXES = ("N:", "A:", "CALL:", "S:", "WL1:", "STR_", "AR:", "OBF_", "KW:", "G3:")
+_SRC_TR_PREFIXES = ("SRC_", "TR_")
+_SNK_TR_PREFIXES = ("SNK_", "TR_")
+_EXEC_TAILS = frozenset(("exec", "eval", "__import__", "import_module"))
+
+
+def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tags: Dict[str, Set[str]], classify_name=classify_token, read_attrs: Optional[Set[str]] = None):
     caps: Set[str] = set()
     callees: Set[str] = set()
     var_tags: Dict[str, Set[str]] = {}
@@ -801,15 +809,21 @@ def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tag
         if expr is None:
             return t
         if isinstance(expr, ast.Name):
-            t |= var_tags.get(expr.id, set())
+            vt_e = var_tags.get(expr.id)
+            if vt_e:
+                t.update(vt_e)
             nm = aliases.get(expr.id, expr.id)
             t.update(classify_name(nm.lower()))
             return t
         if isinstance(expr, ast.Attribute):
             cs = _call_str(expr)
             if isinstance(expr.value, ast.Name) and expr.value.id == "self":
-                t |= self_attr_tags.get(expr.attr, set())
-            t |= expr_tags(expr.value)
+                if read_attrs is not None:
+                    read_attrs.add(expr.attr)
+                sa = self_attr_tags.get(expr.attr)
+                if sa:
+                    t.update(sa)
+            t.update(expr_tags(expr.value))
             t.update(classify_name(cs.lower()))
             t.update(classify_name(expr.attr.lower()))
             return t
@@ -897,29 +911,34 @@ def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tag
 
             root = cname.split(".", 1)[0] if cname else ""
             cname_res = (aliases.get(root, root) + cname[len(root):]) if cname else ""
+            cname_tail = ""
             if cname_res:
-                callees.add(cname_res.split(".")[-1])
+                cname_tail = cname_res.rsplit(".", 1)[-1]
+                callees.add(cname_tail)
                 callees.add(cname_res)
             call_tags = set(classify_name(cname_res.lower()))
-            if cname_res.split(".")[-1] in ("exec", "eval", "__import__", "import_module"):
+            if cname_tail in _EXEC_TAILS:
                 call_tags.add("SNK_EXEC")
-            elif cname_res.split(".")[-1] == "compile" and not any(p in cname_res.lower() for p in ("re.", "regex", "pattern")):
+            elif cname_tail == "compile" and not any(p in cname_res.lower() for p in ("re.", "regex", "pattern")):
                 call_tags.add("SNK_EXEC")
             arg_tags: Set[str] = set()
             for a in expr.args:
-                arg_tags |= expr_tags(a)
+                arg_tags.update(expr_tags(a))
             for kw in getattr(expr, "keywords", []):
-                arg_tags |= expr_tags(kw.value)
+                arg_tags.update(expr_tags(kw.value))
             if isinstance(expr.func, ast.Attribute):
-                arg_tags |= expr_tags(expr.func.value)
+                arg_tags.update(expr_tags(expr.func.value))
             elif isinstance(expr.func, (ast.Call, ast.Subscript)):
-                arg_tags |= expr_tags(expr.func)
-            for at in arg_tags:
-                if at.startswith(("SRC_", "TR_")):
-                    for ct in call_tags:
-                        if ct.startswith(("SNK_", "TR_")):
-                            df_edges.add(f"df:{at}->{ct}")
-            t |= call_tags | arg_tags
+                arg_tags.update(expr_tags(expr.func))
+            if call_tags and arg_tags:
+                ct_snk = [ct for ct in call_tags if ct.startswith(_SNK_TR_PREFIXES)]
+                if ct_snk:
+                    for at in arg_tags:
+                        if at.startswith(_SRC_TR_PREFIXES):
+                            for ct in ct_snk:
+                                df_edges.add(f"df:{at}->{ct}")
+            t.update(call_tags)
+            t.update(arg_tags)
             return t
         for ch in ast.iter_child_nodes(expr):
             t |= expr_tags(ch)
@@ -936,14 +955,27 @@ def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tag
             caps |= vt
             for tgt in stmt.targets:
                 if isinstance(tgt, ast.Name):
-                    var_tags[tgt.id] = var_tags.get(tgt.id, set()) | vt
-                elif isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == "self":
-                    self_attr_tags[tgt.attr] = self_attr_tags.get(tgt.attr, set()) | vt
+                    cur_v = var_tags.get(tgt.id)
+                    if cur_v is None:
+                        if vt:
+                            var_tags[tgt.id] = set(vt)
+                    else:
+                        cur_v.update(vt)
+                elif isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == "self" and vt:
+                    cur_sa = self_attr_tags.get(tgt.attr)
+                    if cur_sa is None:
+                        self_attr_tags[tgt.attr] = set(vt)
+                    else:
+                        cur_sa.update(vt)
         elif isinstance(stmt, ast.AugAssign):
             vt = expr_tags(stmt.value)
             caps |= vt
-            if isinstance(stmt.target, ast.Name):
-                var_tags[stmt.target.id] = var_tags.get(stmt.target.id, set()) | vt
+            if isinstance(stmt.target, ast.Name) and vt:
+                cur_v = var_tags.get(stmt.target.id)
+                if cur_v is None:
+                    var_tags[stmt.target.id] = set(vt)
+                else:
+                    cur_v.update(vt)
         elif isinstance(stmt, ast.Return):
             caps |= expr_tags(stmt.value)
         elif isinstance(stmt, ast.Expr):
@@ -1054,7 +1086,7 @@ def _expand_kw_and_g3(tok: str, memo: Dict[str, Tuple[List[str], List[str]]]) ->
     return kws, g3s
 
 
-def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str], local_attrs: Set[str], fn_aliases: Dict[str, str], info: Dict[str, object], kw_memo: Dict[str, Tuple[List[str], List[str]]], fast_api_only: bool = False) -> Tuple[List[str], List[str]]:
+def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str], local_attrs: Set[str], fn_aliases: Dict[str, str], info: Dict[str, object], kw_memo: Dict[str, Tuple[List[str], List[str]]], fast_api_only: bool = False, api_sink: Optional[Set[str]] = None) -> Tuple[List[str], List[str]]:
     if not fast_api_only:
         try:
             nt = norm.visit(fnode)
@@ -1063,65 +1095,129 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
     else:
         nt = fnode
 
-    toks = list(info["extoks"])
     ext_toks: Set[str] = set()
+    ext_add = ext_toks.add
+    info_extoks = info["extoks"]
+    if fast_api_only:
+        sink = api_sink if api_sink is not None else set()
+        sink_add = sink.add
+        for t in info_extoks:
+            if t.startswith(_API_PREFIXES):
+                sink_add(t)
+                if t.startswith(("STR_", "CALL:", "A:")):
+                    ext_add(t)
+        for parent in walk(nt):
+            tp = type(parent)
+            if tp is ast.Name:
+                pid = parent.id
+                if pid != "_v_" and pid not in local_defs:
+                    t = f"N:{fn_aliases.get(pid, pid)}"
+                    sink_add(t)
+                    ext_add(t)
+            elif tp is ast.Attribute:
+                attr = parent.attr
+                if attr not in local_attrs:
+                    t = f"A:{attr}"
+                    sink_add(t)
+                    ext_add(t)
+            elif tp is ast.Constant:
+                val = parent.value
+                if isinstance(val, str) and val and len(val) <= 128:
+                    t = f"S:{val}"
+                    sink_add(t)
+                    ext_add(t)
+            elif tp is ast.Call:
+                cn = _call_str(parent.func)
+                if cn:
+                    root = cn.split(".", 1)[0]
+                    if cn not in local_defs and root not in local_defs and cn.rsplit(".", 1)[-1] not in local_defs:
+                        res_cn = fn_aliases.get(root, root) + cn[len(root):]
+                        t = f"CALL:{res_cn}"
+                        sink_add(t)
+                        ext_add(t)
+                t_ar = f"AR:{len(parent.args)}"
+                sink_add(t_ar)
+                ext_add(t_ar)
+            pn = tp.__name__
+            if pn in _WL1_TYPES:
+                ch_set = set()
+                for c in ast.iter_child_nodes(parent):
+                    ct = type(c).__name__
+                    if ct not in _SKIP_CHILD_TYPES:
+                        ch_set.add(ct)
+                if ch_set:
+                    t_wl = f"WL1:{pn}({','.join(sorted(ch_set)[:5])})"
+                    sink_add(t_wl)
+                    ext_add(t_wl)
+        for et in ext_toks:
+            kws, g3s = _expand_kw_and_g3(et, kw_memo)
+            if kws:
+                sink.update(kws)
+            if g3s:
+                sink.update(g3s)
+        return ([] if api_sink is not None else list(sink)), []
+
+    toks = list(info_extoks)
+    toks_append = toks.append
     for parent in walk(nt):
-        pn = type(parent).__name__
-        if isinstance(parent, ast.Name) and parent.id != "_v_":
-            if parent.id in local_defs:
-                if not fast_api_only:
-                    toks.append(f"NL:{parent.id}")
+        tp = type(parent)
+        if tp is ast.Name:
+            pid = parent.id
+            if pid != "_v_":
+                if pid in local_defs:
+                    toks_append(f"NL:{pid}")
+                else:
+                    t = f"N:{fn_aliases.get(pid, pid)}"
+                    toks_append(t)
+                    ext_add(t)
+        elif tp is ast.Attribute:
+            attr = parent.attr
+            if attr in local_attrs:
+                toks_append(f"AL:{attr}")
             else:
-                t = f"N:{fn_aliases.get(parent.id, parent.id)}"
-                toks.append(t)
-                ext_toks.add(t)
-        elif isinstance(parent, ast.Attribute):
-            if parent.attr in local_attrs:
-                if not fast_api_only:
-                    toks.append(f"AL:{parent.attr}")
-            else:
-                t = f"A:{parent.attr}"
-                toks.append(t)
-                ext_toks.add(t)
-        elif isinstance(parent, ast.Constant) and isinstance(parent.value, str) and parent.value:
-            if len(parent.value) <= 128:
-                t = f"S:{parent.value}"
-                toks.append(t)
-                ext_toks.add(t)
-        elif isinstance(parent, ast.Call):
+                t = f"A:{attr}"
+                toks_append(t)
+                ext_add(t)
+        elif tp is ast.Constant:
+            val = parent.value
+            if isinstance(val, str) and val and len(val) <= 128:
+                t = f"S:{val}"
+                toks_append(t)
+                ext_add(t)
+        elif tp is ast.Call:
             cn = _call_str(parent.func)
             if cn:
                 root = cn.split(".", 1)[0]
-                is_loc = cn in local_defs or root in local_defs or cn.split(".")[-1] in local_defs
-                if is_loc:
-                    if not fast_api_only:
-                        toks.append(f"CL:{cn}")
+                if cn in local_defs or root in local_defs or cn.rsplit(".", 1)[-1] in local_defs:
+                    toks_append(f"CL:{cn}")
                 else:
-                    res_cn = (fn_aliases.get(root, root) + cn[len(root):])
+                    res_cn = fn_aliases.get(root, root) + cn[len(root):]
                     t = f"CALL:{res_cn}"
-                    toks.append(t)
-                    ext_toks.add(t)
+                    toks_append(t)
+                    ext_add(t)
             t_ar = f"AR:{len(parent.args)}"
-            toks.append(t_ar)
-            ext_toks.add(t_ar)
-        if pn in ("FunctionDef", "AsyncFunctionDef", "ClassDef", "Try", "If", "While", "For", "With", "Call", "Assign", "BinOp"):
-            ch_types = sorted({type(c).__name__ for c in ast.iter_child_nodes(parent) if type(c).__name__ not in ("Load", "Store", "Del", "arguments")})
-            if ch_types:
-                t_wl = f"WL1:{pn}({','.join(ch_types[:5])})"
-                toks.append(t_wl)
-                ext_toks.add(t_wl)
+            toks_append(t_ar)
+            ext_add(t_ar)
+        pn = tp.__name__
+        if pn in _WL1_TYPES:
+            ch_set = set()
+            for c in ast.iter_child_nodes(parent):
+                ct = type(c).__name__
+                if ct not in _SKIP_CHILD_TYPES:
+                    ch_set.add(ct)
+            if ch_set:
+                t_wl = f"WL1:{pn}({','.join(sorted(ch_set)[:5])})"
+                toks_append(t_wl)
+                ext_add(t_wl)
 
-    for t in info["extoks"]:
+    for t in info_extoks:
         if t.startswith(("STR_", "CALL:", "A:")):
-            ext_toks.add(t)
+            ext_add(t)
 
     for et in ext_toks:
         kws, g3s = _expand_kw_and_g3(et, kw_memo)
         toks.extend(kws)
         toks.extend(g3s)
-
-    if fast_api_only:
-        return [t for t in toks if t.startswith(("N:", "A:", "CALL:", "S:", "WL1:", "STR_", "AR:", "OBF_", "KW:", "G3:"))], []
 
     for c in sorted(info["prop_caps"]):
         toks.extend((c, c))
@@ -1246,13 +1342,22 @@ def extract_v4(src: str, limit: int = 64, tree: Optional[ast.AST] = None) -> Tup
 
     self_attr_tags: Dict[str, Set[str]] = {}
     sem: Dict[str, Dict[str, object]] = {}
+    read_attrs_map: Dict[str, Set[str]] = {}
     max_pass = 2 if len(fn_nodes) <= 120 else 1
-    for _pass in range(max_pass):
+    for fname, fnode in fn_nodes.items():
+        ra: Set[str] = set() if max_pass == 2 else None
+        caps, callees, dfs, extoks, fn_al = _func_semantics(fnode, mod_aliases, self_attr_tags, classify_name, read_attrs=ra)
+        sem[fname] = {"caps": caps, "callees": callees, "dfs": dfs, "extoks": extoks, "prop_caps": set(caps), "icgs": set(), "aliases": fn_al}
+        if ra is not None:
+            read_attrs_map[fname] = ra
+    if max_pass == 2 and self_attr_tags:
+        dirty_attrs = set(self_attr_tags.keys())
         for fname, fnode in fn_nodes.items():
+            ra = read_attrs_map.get(fname)
+            if not ra or ra.isdisjoint(dirty_attrs):
+                continue
             caps, callees, dfs, extoks, fn_al = _func_semantics(fnode, mod_aliases, self_attr_tags, classify_name)
             sem[fname] = {"caps": caps, "callees": callees, "dfs": dfs, "extoks": extoks, "prop_caps": set(caps), "icgs": set(), "aliases": fn_al}
-        if not self_attr_tags:
-            break
 
     name_tags.clear()
     icg_chains: Set[str] = set()
@@ -1319,13 +1424,12 @@ def extract_v4(src: str, limit: int = 64, tree: Optional[ast.AST] = None) -> Tup
         if idx < limit:
             toks, chain_tags = _extract_node_tokens(fnode, norm, local_defs, local_attrs, info["aliases"], info, kw_memo, fast_api_only=False)
             for t in toks:
-                if t.startswith(("N:", "A:", "CALL:", "S:", "WL1:", "STR_", "AR:", "OBF_", "KW:", "G3:")):
+                if t.startswith(_API_PREFIXES):
                     uniq_api_set.add(t)
             if len(toks) >= 4:
                 chunks.append((fname, fn_lines.get(fname, 1), toks, chain_tags))
         else:
-            api_toks, _ = _extract_node_tokens(fnode, norm, local_defs, local_attrs, info["aliases"], info, kw_memo, fast_api_only=True)
-            uniq_api_set.update(api_toks)
+            _extract_node_tokens(fnode, norm, local_defs, local_attrs, info["aliases"], info, kw_memo, fast_api_only=True, api_sink=uniq_api_set)
 
     plugin_toks: List[str] = []
     for c in sorted(all_caps):
