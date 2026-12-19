@@ -2,8 +2,8 @@
   "name": "Plugin Guard",
   "description": "{description}",
   "id": "plugin_guard",
-  "version": "3.0",
+  "version": "3.1",
   "author": "@dekma0091 && @DefinitelyNotDekma",
-  "icon": "pixelcamera/14",
+  "icon": "pixelcamera/21",
   "min_version": "12.10.6"
 }

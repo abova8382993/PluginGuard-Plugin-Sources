@@ -138,7 +138,7 @@
   "rs_high_code_complexity": "Повышенная сложность кода ({p0:.1f})",
   "rs_important": "Важно",
   "rs_in_database": "в базе",
-  "rs_inspector": "Инспектор ({p0})",
+  "rs_inspector": "Инспектор",
   "rs_kb": "КБ",
   "rs_lines": "стр.",
   "rs_lines_2": "Строки",

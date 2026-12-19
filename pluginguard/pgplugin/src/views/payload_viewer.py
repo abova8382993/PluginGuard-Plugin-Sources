@@ -10,7 +10,8 @@ from .styling import (
     _is_dark_theme, _adjust_luminance, _get_m3_surface_container, _set_drawable_color,
     _set_drawable_stroke, _set_text_color, _set_background_color, _set_color_filter,
     _apply_icon_to_view, _create_vector_drawable, _make_button_bg, _get_theme_provider,
-    _fix_sheet_navigation_bar
+    _fix_sheet_navigation_bar, build_m3_palette, apply_m3_type, make_m3_surface_drawable,
+    _wrap_m3_ripple, attach_m3_spring, m3_mix, M3_SHAPE
 )
 from ..compat.reflection import find_class, _get_field_deep, _set_field_deep
 from android.view import View
@@ -55,36 +56,52 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
             sheet.setApplyBottomPadding(False)
         except Exception:
             pass
-        is_dark = self._is_dark_theme(ThemeClass, resources_provider)
-        monet_accent = self._get_monet_or_theme_accent(context, ThemeClass, resources_provider)
-        sheet_bg = self._get_m3_surface_container(ThemeClass, resources_provider, level=1)
-        text_primary = self._theme_color(ThemeClass, getattr(ThemeClass, 'key_dialogTextBlack', None), 4294967295 if is_dark else 4280032031, resources_provider)
-        text_muted = self._theme_color(ThemeClass, getattr(ThemeClass, 'key_dialogTextGray2', None), 4288585374 if is_dark else 4285822847, resources_provider)
-        code_bg = 4279308821 if is_dark else 4294178038
-        sheet_bg_draw = GradientDrawable()
-        sheet_bg_draw.setCornerRadii([float(AndroidUtilitiesClass.dp(24)), float(AndroidUtilitiesClass.dp(24)), float(AndroidUtilitiesClass.dp(24)), float(AndroidUtilitiesClass.dp(24)), 0.0, 0.0, 0.0, 0.0])
-        self._set_drawable_color(sheet_bg_draw, sheet_bg)
+        dp = AndroidUtilitiesClass.dp
+        pal = build_m3_palette(ThemeClass, context, resources_provider)
+        is_dark = pal['is_dark']
+        sheet_bg = pal['surface_low']
+        text_primary = pal['on_surface']
+        text_muted = pal['on_surface_variant']
+        pri = pal['primary']
+        on_pri = pal['on_primary']
+        pri_cont = pal['primary_container']
+        on_pri_cont = pal['on_primary_container']
+        crit_fg = pal['error']
+        crit_cont = pal['error_container']
+        warn_fg = pal['warning']
+        warn_cont = pal['warning_container']
+        outline_var = pal['outline_variant']
+        code_bg = pal['surface_lowest']
+        gutter_col = m3_mix(pal['surface_lowest'], pal['surface_container'], 0.45)
+        self._fix_sheet_navigation_bar(sheet, sheet_bg)
+        try:
+            sheet.setBackgroundColor(as_java_color(sheet_bg))
+        except Exception:
+            pass
+        top_r = float(dp(M3_SHAPE['xl']))
+        sheet_bg_draw = make_m3_surface_drawable(sheet_bg, [top_r, top_r, top_r, top_r, 0.0, 0.0, 0.0, 0.0])
         screen_h = 0
         try:
             dm = context.getResources().getDisplayMetrics()
             screen_h = dm.heightPixels
         except Exception:
             pass
-        target_sheet_h = max(AndroidUtilitiesClass.dp(440), int(screen_h * 0.7)) if screen_h > 0 else AndroidUtilitiesClass.dp(480)
-        code_card_min_h = max(AndroidUtilitiesClass.dp(240), int(target_sheet_h * 0.52))
+        target_sheet_h = max(dp(440), int(screen_h * 0.72)) if screen_h > 0 else dp(480)
+        code_card_min_h = max(dp(240), int(target_sheet_h * 0.52))
         root = LinearLayoutClass(context)
         root.setOrientation(LinearLayoutClass.VERTICAL)
-        root.setBackground(sheet_bg_draw)
+        if sheet_bg_draw:
+            root.setBackground(sheet_bg_draw)
         root.setMinimumHeight(target_sheet_h)
-        root.setPadding(AndroidUtilitiesClass.dp(16), AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(16), AndroidUtilitiesClass.dp(14))
+        root.setPadding(dp(16), dp(10), dp(16), dp(18))
         handle_wrap = FrameLayout(context)
         handle = View(context)
         handle_draw = GradientDrawable()
-        handle_draw.setCornerRadius(float(AndroidUtilitiesClass.dp(2)))
-        self._set_drawable_color(handle_draw, with_alpha(text_muted, 68))
+        handle_draw.setCornerRadius(float(dp(2)))
+        self._set_drawable_color(handle_draw, with_alpha(pal['outline'], 110))
         handle.setBackground(handle_draw)
         handle_wrap.addView(handle, LayoutHelper.createFrame(36, 4, Gravity.CENTER))
-        root.addView(handle_wrap, LayoutHelper.createLinear(-1, 8, 0, 0, 0, 0, 8))
+        root.addView(handle_wrap, LayoutHelper.createLinear(-1, 8, 0, 0, 0, 0, 10))
         top_row = LinearLayoutClass(context)
         top_row.setOrientation(LinearLayoutClass.HORIZONTAL)
         top_row.setGravity(Gravity.CENTER_VERTICAL)
@@ -92,54 +109,58 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
         title_col.setOrientation(LinearLayoutClass.VERTICAL)
         h_title = TextView(context)
         h_title.setText(_tr('pv_code_inspector'))
-        h_title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16)
-        h_title.setTypeface(AndroidUtilitiesClass.bold())
+        apply_m3_type(h_title, 'title_large', text_primary, AndroidUtilitiesClass)
         try:
             h_title.setSingleLine(True)
         except Exception:
             pass
-        self._set_text_color(h_title, text_primary)
         title_col.addView(h_title, LayoutHelper.createLinear(-2, -2))
         total_layers = len(unpacked_payloads)
         h_sub = TextView(context)
         layer_s = _plural_layers(total_layers)
         h_sub.setText(_tr('pv_payload', p0=layer_s))
-        h_sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+        apply_m3_type(h_sub, 'body_small', text_muted, AndroidUtilitiesClass)
         try:
             h_sub.setSingleLine(True)
         except Exception:
             pass
-        self._set_text_color(h_sub, text_muted)
         title_col.addView(h_sub, LayoutHelper.createLinear(-2, -2, 0, 0, 2, 0, 0))
         top_row.addView(title_col, LayoutHelper.createLinear(0, -2, 1.0, Gravity.CENTER_VERTICAL))
         active_layer_idx = [0]
         wrap_mode = [False]
         full_view = {}
+        r_pill = float(dp(18))
+        r_pill_p = float(dp(12))
         btns_row = LinearLayoutClass(context)
         btns_row.setOrientation(LinearLayoutClass.HORIZONTAL)
         btns_row.setGravity(Gravity.CENTER_VERTICAL)
         wrap_btn = FrameLayout(context)
         wrap_bg = GradientDrawable()
-        wrap_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(10)))
-        wrap_btn.setBackground(wrap_bg)
-        wrap_btn.setPadding(AndroidUtilitiesClass.dp(8), AndroidUtilitiesClass.dp(5), AndroidUtilitiesClass.dp(8), AndroidUtilitiesClass.dp(5))
+        wrap_bg.setCornerRadius(r_pill)
+        wrap_btn.setPadding(dp(12), dp(6), dp(12), dp(6))
+        wrap_btn.setMinimumHeight(dp(34))
         wrap_btn.setClickable(True)
+        wrap_btn.setFocusable(True)
         wrap_txt = TextView(context)
         wrap_txt.setText(_tr('pv_wrap'))
-        wrap_txt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-        wrap_txt.setTypeface(AndroidUtilitiesClass.bold())
+        wrap_txt.setSingleLine(True)
         wrap_btn.addView(wrap_txt, LayoutHelper.createFrame(-2, -2, Gravity.CENTER))
 
         def _update_wrap_btn_style():
             if wrap_mode[0]:
-                self._set_drawable_color(wrap_bg, with_alpha(monet_accent, 48 if is_dark else 34))
-                self._set_drawable_stroke(wrap_bg, AndroidUtilitiesClass.dp(1), monet_accent)
-                self._set_text_color(wrap_txt, monet_accent)
+                bg_c = pri_cont
+                st_c = with_alpha(pri, 120 if is_dark else 90)
+                fg_c = on_pri_cont
             else:
-                self._set_drawable_color(wrap_bg, with_alpha(text_muted, 20 if is_dark else 12))
-                self._set_drawable_stroke(wrap_bg, AndroidUtilitiesClass.dp(1), with_alpha(text_muted, 56 if is_dark else 36))
-                self._set_text_color(wrap_txt, text_muted)
+                bg_c = pal['surface_high']
+                st_c = with_alpha(outline_var, 110)
+                fg_c = text_muted
+            self._set_drawable_color(wrap_bg, bg_c)
+            self._set_drawable_stroke(wrap_bg, dp(1), st_c)
+            wrap_btn.setBackground(_wrap_m3_ripple(wrap_bg, bg_c, [r_pill] * 8, with_alpha(fg_c, 36), dp(1), st_c))
+            apply_m3_type(wrap_txt, 'label_medium', fg_c, AndroidUtilitiesClass)
         _update_wrap_btn_style()
+        attach_m3_spring(wrap_btn, wrap_bg, [r_pill] * 8, [r_pill_p] * 8, AndroidUtilitiesClass)
 
         class WrapClickListener(dynamic_proxy(View.OnClickListener)):
 
@@ -155,18 +176,22 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
         btns_row.addView(wrap_btn, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 0, 0, 8, 0))
         copy_btn = FrameLayout(context)
         copy_bg = GradientDrawable()
-        copy_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(10)))
-        self._set_drawable_color(copy_bg, with_alpha(monet_accent, 26 if is_dark else 18))
-        self._set_drawable_stroke(copy_bg, AndroidUtilitiesClass.dp(1), with_alpha(monet_accent, 68 if is_dark else 48))
-        copy_btn.setBackground(copy_bg)
-        copy_btn.setPadding(AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(5), AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(5))
+        copy_bg.setCornerRadius(r_pill)
+        copy_st = with_alpha(pri, 80 if is_dark else 56) if not pal.get('is_monet') else 0
+        self._set_drawable_color(copy_bg, pri_cont)
+        if copy_st:
+            self._set_drawable_stroke(copy_bg, dp(1), copy_st)
+        copy_btn.setBackground(_wrap_m3_ripple(copy_bg, pri_cont, [r_pill] * 8, with_alpha(on_pri_cont, 40), dp(1) if copy_st else 0, copy_st))
+        copy_btn.setPadding(dp(14), dp(6), dp(14), dp(6))
+        copy_btn.setMinimumHeight(dp(34))
         copy_btn.setClickable(True)
+        copy_btn.setFocusable(True)
         copy_txt = TextView(context)
         copy_txt.setText(_tr('pv_copy'))
-        copy_txt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-        copy_txt.setTypeface(AndroidUtilitiesClass.bold())
-        self._set_text_color(copy_txt, monet_accent)
+        copy_txt.setSingleLine(True)
+        apply_m3_type(copy_txt, 'label_medium', on_pri_cont, AndroidUtilitiesClass)
         copy_btn.addView(copy_txt, LayoutHelper.createFrame(-2, -2, Gravity.CENTER))
+        attach_m3_spring(copy_btn, copy_bg, [r_pill] * 8, [r_pill_p] * 8, AndroidUtilitiesClass)
 
         class CopyClickListener(dynamic_proxy(View.OnClickListener)):
 
@@ -188,7 +213,7 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
         copy_btn.setOnClickListener(CopyClickListener())
         btns_row.addView(copy_btn, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL))
         top_row.addView(btns_row, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 10, 0, 0, 0))
-        root.addView(top_row, LayoutHelper.createLinear(-1, -2, 0, 0, 4, 0, 10))
+        root.addView(top_row, LayoutHelper.createLinear(-1, -2, 0, 0, 2, 0, 12))
         tab_scroll = HorizontalScrollView(context)
         tab_scroll.setHorizontalScrollBarEnabled(False)
         tab_row = LinearLayoutClass(context)
@@ -200,17 +225,15 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
             active_layer_idx[0] = target_idx
             for idx_btn, btn_view in enumerate(tab_views):
                 is_active = idx_btn == target_idx
-                b_bg = GradientDrawable()
-                b_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(12)))
-                if is_active:
-                    self._set_drawable_color(b_bg, monet_accent)
-                else:
-                    self._set_drawable_color(b_bg, with_alpha(text_muted, 24 if is_dark else 16))
-                btn_view.setBackground(b_bg)
+                bg_c = pri_cont if is_active else pal['surface_high']
+                st_c = 0 if is_active else with_alpha(outline_var, 96)
+                fg_c = on_pri_cont if is_active else text_muted
+                b_bg = make_m3_surface_drawable(bg_c, [r_pill] * 8, with_alpha(fg_c, 36), dp(1) if st_c else 0, st_c)
+                if b_bg:
+                    btn_view.setBackground(b_bg)
                 tv = btn_view.getChildAt(0)
                 if tv:
-                    txt_col = (4294967295 if is_dark_color(monet_accent) else 4280032031) if is_active else text_muted
-                    self._set_text_color(tv, txt_col)
+                    apply_m3_type(tv, 'label_medium', fg_c, AndroidUtilitiesClass)
 
         def switch_tab(target_idx: int):
             _style_tabs(target_idx)
@@ -219,16 +242,19 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
             for idx_layer in range(total_layers):
                 tb = FrameLayout(context)
                 tb.setClickable(True)
-                tb.setPadding(AndroidUtilitiesClass.dp(12), AndroidUtilitiesClass.dp(6), AndroidUtilitiesClass.dp(12), AndroidUtilitiesClass.dp(6))
+                tb.setFocusable(True)
+                tb.setMinimumHeight(dp(34))
+                tb.setPadding(dp(14), dp(6), dp(14), dp(6))
                 t_tv = TextView(context)
                 l_obj_prev = unpacked_payloads[idx_layer]
                 t_name = l_obj_prev.get('title') or _tr('pv_layer', p0=idx_layer + 1)
                 if len(t_name) > 22:
                     t_name = t_name[:9] + '...' + t_name[-10:]
                 t_tv.setText(t_name)
-                t_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                t_tv.setTypeface(AndroidUtilitiesClass.bold())
+                t_tv.setSingleLine(True)
+                apply_m3_type(t_tv, 'label_medium', text_muted, AndroidUtilitiesClass)
                 tb.addView(t_tv, LayoutHelper.createFrame(-2, -2, Gravity.CENTER))
+                attach_m3_spring(tb, None, 18, 12, AndroidUtilitiesClass)
 
                 class TabClickListener(dynamic_proxy(View.OnClickListener)):
 
@@ -440,19 +466,23 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                             list_sheet.setApplyBottomPadding(False)
                         except Exception:
                             pass
-                        sh_draw = GradientDrawable()
-                        sh_draw.setCornerRadii([float(AndroidUtilitiesClass.dp(24)), float(AndroidUtilitiesClass.dp(24)), float(AndroidUtilitiesClass.dp(24)), float(AndroidUtilitiesClass.dp(24)), 0.0, 0.0, 0.0, 0.0])
-                        self._set_drawable_color(sh_draw, sheet_bg)
+                        self._fix_sheet_navigation_bar(list_sheet, sheet_bg)
+                        try:
+                            list_sheet.setBackgroundColor(as_java_color(sheet_bg))
+                        except Exception:
+                            pass
+                        sh_draw = make_m3_surface_drawable(sheet_bg, [top_r, top_r, top_r, top_r, 0.0, 0.0, 0.0, 0.0])
                         sh_root = LinearLayoutClass(context)
                         sh_root.setOrientation(LinearLayoutClass.VERTICAL)
-                        sh_root.setBackground(sh_draw)
-                        sh_root.setPadding(AndroidUtilitiesClass.dp(16), AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(16), AndroidUtilitiesClass.dp(16))
+                        if sh_draw:
+                            sh_root.setBackground(sh_draw)
+                        sh_root.setPadding(dp(16), dp(10), dp(16), dp(18))
                         drag_h = View(context)
                         drag_d = GradientDrawable()
-                        drag_d.setCornerRadius(float(AndroidUtilitiesClass.dp(2)))
-                        self._set_drawable_color(drag_d, with_alpha(text_muted, 68))
+                        drag_d.setCornerRadius(float(dp(2)))
+                        self._set_drawable_color(drag_d, with_alpha(pal['outline'], 110))
                         drag_h.setBackground(drag_d)
-                        sh_root.addView(drag_h, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 10))
+                        sh_root.addView(drag_h, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 12))
                         header_row = LinearLayoutClass(context)
                         header_row.setOrientation(LinearLayoutClass.HORIZONTAL)
                         header_row.setGravity(Gravity.CENTER_VERTICAL)
@@ -460,14 +490,11 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                         title_col.setOrientation(LinearLayoutClass.VERTICAL)
                         h_title = TextView(context)
                         h_title.setText(_tr('pv_all_threats', p0=len(grouped_threats)))
-                        h_title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16)
-                        h_title.setTypeface(AndroidUtilitiesClass.bold())
-                        self._set_text_color(h_title, text_primary)
+                        apply_m3_type(h_title, 'title_large', text_primary, AndroidUtilitiesClass)
                         title_col.addView(h_title, LayoutHelper.createLinear(-2, -2))
                         h_sub = TextView(context)
                         h_sub.setText(_tr('pv_tap_a_threat_to_jump'))
-                        h_sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                        self._set_text_color(h_sub, text_muted)
+                        apply_m3_type(h_sub, 'body_small', text_muted, AndroidUtilitiesClass)
                         title_col.addView(h_sub, LayoutHelper.createLinear(-2, -2, 0, 0, 2, 0, 0))
                         header_row.addView(title_col, LayoutHelper.createLinear(0, -2, 1.0, Gravity.CENTER_VERTICAL))
 
@@ -483,16 +510,17 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                                 finally:
                                     del v_c
                         close_btn = FrameLayout(context)
-                        close_btn.setPadding(AndroidUtilitiesClass.dp(8), AndroidUtilitiesClass.dp(4), AndroidUtilitiesClass.dp(8), AndroidUtilitiesClass.dp(4))
+                        close_btn.setBackground(make_m3_surface_drawable(pal['surface_high'], [float(dp(18))] * 8, with_alpha(text_primary, 32), dp(1), with_alpha(outline_var, 96)))
+                        close_btn.setClickable(True)
+                        close_btn.setFocusable(True)
                         close_txt = TextView(context)
                         close_txt.setText('✕')
-                        close_txt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16)
-                        close_txt.setTypeface(AndroidUtilitiesClass.bold())
-                        self._set_text_color(close_txt, text_muted)
+                        apply_m3_type(close_txt, 'label_large', text_muted, AndroidUtilitiesClass)
                         close_btn.addView(close_txt, LayoutHelper.createFrame(-2, -2, Gravity.CENTER))
                         close_btn.setOnClickListener(CloseClickListener())
-                        header_row.addView(close_btn, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL))
-                        sh_root.addView(header_row, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 10))
+                        attach_m3_spring(close_btn, None, 18, 12, AndroidUtilitiesClass)
+                        header_row.addView(close_btn, LayoutHelper.createLinear(36, 36, Gravity.CENTER_VERTICAL))
+                        sh_root.addView(header_row, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 12))
                         list_scroll = ScrollView(context)
                         try:
                             list_scroll.setFillViewport(True)
@@ -525,67 +553,61 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                             it_line = th_item.get('line', 0)
                             it_rules = th_item.get('rules', [])
                             it_is_crit = th_item.get('level') == 'CRITICAL'
-                            it_col = 4294916912 if it_is_crit else 4294286859
+                            it_col = crit_fg if it_is_crit else warn_fg
+                            it_cont = crit_cont if it_is_crit else warn_cont
                             it_first_rule = it_rules[0] if it_rules else 'ALERT'
                             item_row = LinearLayoutClass(context)
                             item_row.setOrientation(LinearLayoutClass.HORIZONTAL)
                             item_row.setGravity(Gravity.CENTER_VERTICAL)
-                            it_bg = GradientDrawable()
-                            it_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(10)))
-                            self._set_drawable_color(it_bg, with_alpha(it_col, 20 if is_dark else 14))
-                            self._set_drawable_stroke(it_bg, AndroidUtilitiesClass.dp(1), with_alpha(it_col, 48 if is_dark else 32))
-                            item_row.setBackground(it_bg)
-                            item_row.setPadding(AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(8), AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(8))
+                            it_r = float(dp(M3_SHAPE['lg']))
+                            it_bg_c = m3_mix(pal['surface_container'], it_cont, 0.16 if is_dark else 0.24)
+                            it_bg = make_m3_surface_drawable(it_bg_c, [it_r] * 8, with_alpha(it_col, 36), dp(1), with_alpha(it_col, 56 if is_dark else 40))
+                            if it_bg:
+                                item_row.setBackground(it_bg)
+                            item_row.setPadding(dp(12), dp(10), dp(12), dp(10))
+                            item_row.setMinimumHeight(dp(48))
                             item_row.setClickable(True)
                             item_row.setFocusable(True)
+                            attach_m3_spring(item_row, None, 16, 10, AndroidUtilitiesClass)
                             if it_line > 0:
                                 badge_b = GradientDrawable()
-                                badge_b.setCornerRadius(float(AndroidUtilitiesClass.dp(6)))
-                                self._set_drawable_color(badge_b, with_alpha(it_col, 56 if is_dark else 40))
+                                badge_b.setCornerRadius(float(dp(M3_SHAPE['sm'])))
+                                self._set_drawable_color(badge_b, with_alpha(it_col, 48 if is_dark else 32))
                                 b_txt = TextView(context)
                                 b_txt.setBackground(badge_b)
                                 b_txt.setText(f'L{it_line}')
-                                b_txt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-                                b_txt.setTypeface(AndroidUtilitiesClass.bold())
-                                b_txt.setPadding(AndroidUtilitiesClass.dp(6), AndroidUtilitiesClass.dp(2), AndroidUtilitiesClass.dp(6), AndroidUtilitiesClass.dp(2))
-                                self._set_text_color(b_txt, it_col)
-                                item_row.addView(b_txt, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 0, 0, 8, 0))
+                                apply_m3_type(b_txt, 'label_small', it_col, AndroidUtilitiesClass, tabular=True)
+                                b_txt.setPadding(dp(7), dp(3), dp(7), dp(3))
+                                item_row.addView(b_txt, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 0, 0, 10, 0))
                             else:
                                 w_icon = TextView(context)
                                 w_icon.setText('⚠')
-                                w_icon.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                                w_icon.setTypeface(AndroidUtilitiesClass.bold())
-                                self._set_text_color(w_icon, it_col)
-                                item_row.addView(w_icon, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 2, 0, 8, 0))
+                                apply_m3_type(w_icon, 'label_medium', it_col, AndroidUtilitiesClass)
+                                item_row.addView(w_icon, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 2, 0, 10, 0))
                             mid_col = LinearLayoutClass(context)
                             mid_col.setOrientation(LinearLayoutClass.VERTICAL)
                             m_title = TextView(context)
                             m_title.setText(_format_rule_title(it_first_rule))
-                            m_title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
-                            m_title.setTypeface(AndroidUtilitiesClass.bold())
-                            self._set_text_color(m_title, text_primary)
+                            apply_m3_type(m_title, 'title_small', text_primary, AndroidUtilitiesClass)
                             mid_col.addView(m_title, LayoutHelper.createLinear(-2, -2))
                             if len(it_rules) > 1:
                                 extra_names = ', '.join([_format_rule_title(r) for r in it_rules[1:]])
                                 m_sub = TextView(context)
                                 m_sub.setText(f'+ {extra_names}')
-                                m_sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-                                self._set_text_color(m_sub, text_muted)
+                                apply_m3_type(m_sub, 'body_small', text_muted, AndroidUtilitiesClass)
                                 mid_col.addView(m_sub, LayoutHelper.createLinear(-2, -2, 0, 0, 2, 0, 0))
                             item_row.addView(mid_col, LayoutHelper.createLinear(0, -2, 1.0, Gravity.CENTER_VERTICAL))
                             sev_bg = GradientDrawable()
-                            sev_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(6)))
-                            self._set_drawable_color(sev_bg, with_alpha(it_col, 42))
+                            sev_bg.setCornerRadius(float(dp(M3_SHAPE['full'])))
+                            self._set_drawable_color(sev_bg, with_alpha(it_cont, 210))
                             sev_view = TextView(context)
                             sev_view.setBackground(sev_bg)
                             sev_view.setText('CRITICAL' if it_is_crit else 'WARNING')
-                            sev_view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9)
-                            sev_view.setTypeface(AndroidUtilitiesClass.bold())
-                            sev_view.setPadding(AndroidUtilitiesClass.dp(5), AndroidUtilitiesClass.dp(2), AndroidUtilitiesClass.dp(5), AndroidUtilitiesClass.dp(2))
-                            self._set_text_color(sev_view, it_col)
-                            item_row.addView(sev_view, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 6, 0, 0, 0))
+                            apply_m3_type(sev_view, 'label_small', pal['on_error_container'] if it_is_crit else pal['on_warning_container'], AndroidUtilitiesClass)
+                            sev_view.setPadding(dp(8), dp(3), dp(8), dp(3))
+                            item_row.addView(sev_view, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 8, 0, 0, 0))
                             item_row.setOnClickListener(SheetItemClickListener(it_line))
-                            list_col.addView(item_row, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 6))
+                            list_col.addView(item_row, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 8))
                         list_scroll.addView(list_col, LayoutHelper.createFrame(-1, -2))
                         sh_root.addView(list_scroll, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 0))
                         list_sheet._kpm_custom_sheet = True
@@ -609,34 +631,35 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                 all_chip = LinearLayoutClass(context)
                 all_chip.setOrientation(LinearLayoutClass.HORIZONTAL)
                 all_chip.setGravity(Gravity.CENTER_VERTICAL)
-                all_bg = GradientDrawable()
-                all_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(14)))
-                self._set_drawable_color(all_bg, with_alpha(monet_accent, 44 if is_dark else 30))
-                self._set_drawable_stroke(all_bg, AndroidUtilitiesClass.dp(1), with_alpha(monet_accent, 102 if is_dark else 72))
-                all_chip.setBackground(all_bg)
-                all_chip.setPadding(AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(4), AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(4))
+                r_chip = float(dp(16))
+                all_bg = make_m3_surface_drawable(pri_cont, [r_chip] * 8, with_alpha(on_pri_cont, 36), 0, 0)
+                if all_bg:
+                    all_chip.setBackground(all_bg)
+                all_chip.setPadding(dp(12), dp(6), dp(12), dp(6))
+                all_chip.setMinimumHeight(dp(32))
                 all_chip.setClickable(True)
                 all_chip.setFocusable(True)
                 all_txt = TextView(context)
                 all_txt.setText(_tr('pv_all', p0=len(grouped_threats)))
-                all_txt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                all_txt.setTypeface(AndroidUtilitiesClass.bold())
-                self._set_text_color(all_txt, monet_accent)
+                all_txt.setSingleLine(True)
+                apply_m3_type(all_txt, 'label_medium', on_pri_cont, AndroidUtilitiesClass)
                 all_chip.addView(all_txt, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL))
                 all_chip.setOnClickListener(AllThreatsClickListener())
+                attach_m3_spring(all_chip, None, 16, 10, AndroidUtilitiesClass)
                 threat_chip_row.addView(all_chip, LayoutHelper.createLinear(-2, -2, 0, 0, 0, 8, 0))
                 for th in grouped_threats:
                     th_chip = LinearLayoutClass(context)
                     th_chip.setOrientation(LinearLayoutClass.HORIZONTAL)
                     th_chip.setGravity(Gravity.CENTER_VERTICAL)
-                    th_bg = GradientDrawable()
-                    th_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(14)))
                     is_crit = th.get('level') == 'CRITICAL'
-                    th_col = 4294916912 if is_crit else 4294286859
-                    self._set_drawable_color(th_bg, with_alpha(th_col, 30 if is_dark else 20))
-                    self._set_drawable_stroke(th_bg, AndroidUtilitiesClass.dp(1), with_alpha(th_col, 80 if is_dark else 54))
-                    th_chip.setBackground(th_bg)
-                    th_chip.setPadding(AndroidUtilitiesClass.dp(6), AndroidUtilitiesClass.dp(4), AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(4))
+                    th_col = crit_fg if is_crit else warn_fg
+                    th_cont = crit_cont if is_crit else warn_cont
+                    th_bg_c = m3_mix(pal['surface_high'], th_cont, 0.24 if is_dark else 0.34)
+                    th_bg = make_m3_surface_drawable(th_bg_c, [r_chip] * 8, with_alpha(th_col, 36), dp(1), with_alpha(th_col, 72 if is_dark else 52))
+                    if th_bg:
+                        th_chip.setBackground(th_bg)
+                    th_chip.setPadding(dp(6), dp(5), dp(10), dp(5))
+                    th_chip.setMinimumHeight(dp(32))
                     th_chip.setClickable(True)
                     th_chip.setFocusable(True)
                     l_num = th.get('line', 0)
@@ -644,51 +667,48 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                     first_rule = rules[0] if rules else 'ALERT'
                     if l_num > 0:
                         badge_bg = GradientDrawable()
-                        badge_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(8)))
-                        self._set_drawable_color(badge_bg, with_alpha(th_col, 56 if is_dark else 40))
+                        badge_bg.setCornerRadius(float(dp(10)))
+                        self._set_drawable_color(badge_bg, with_alpha(th_col, 44 if is_dark else 30))
                         badge_view = TextView(context)
                         badge_view.setBackground(badge_bg)
                         badge_view.setText(f'L{l_num}')
-                        badge_view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-                        badge_view.setTypeface(AndroidUtilitiesClass.bold())
-                        badge_view.setPadding(AndroidUtilitiesClass.dp(6), AndroidUtilitiesClass.dp(2), AndroidUtilitiesClass.dp(6), AndroidUtilitiesClass.dp(2))
-                        self._set_text_color(badge_view, th_col)
+                        apply_m3_type(badge_view, 'label_small', th_col, AndroidUtilitiesClass, tabular=True)
+                        badge_view.setPadding(dp(6), dp(2), dp(6), dp(2))
                         th_chip.addView(badge_view, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 0, 0, 6, 0))
                     else:
                         warn_icon = TextView(context)
                         warn_icon.setText('⚠')
-                        warn_icon.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-                        warn_icon.setTypeface(AndroidUtilitiesClass.bold())
-                        self._set_text_color(warn_icon, th_col)
-                        th_chip.addView(warn_icon, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 2, 0, 6, 0))
+                        apply_m3_type(warn_icon, 'label_small', th_col, AndroidUtilitiesClass)
+                        th_chip.addView(warn_icon, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 4, 0, 6, 0))
                     th_txt = TextView(context)
                     th_txt.setText(_format_rule_title(first_rule))
-                    th_txt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                    th_txt.setTypeface(AndroidUtilitiesClass.bold())
-                    self._set_text_color(th_txt, text_primary)
+                    th_txt.setSingleLine(True)
+                    apply_m3_type(th_txt, 'label_medium', text_primary, AndroidUtilitiesClass)
                     th_chip.addView(th_txt, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL))
                     if len(rules) > 1:
                         cnt_bg = GradientDrawable()
-                        cnt_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(6)))
-                        self._set_drawable_color(cnt_bg, with_alpha(th_col, 48 if is_dark else 34))
+                        cnt_bg.setCornerRadius(float(dp(8)))
+                        self._set_drawable_color(cnt_bg, with_alpha(th_col, 40 if is_dark else 28))
                         count_badge = TextView(context)
                         count_badge.setBackground(cnt_bg)
                         count_badge.setText(f'+{len(rules) - 1}')
-                        count_badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
-                        count_badge.setTypeface(AndroidUtilitiesClass.bold())
-                        count_badge.setPadding(AndroidUtilitiesClass.dp(4), AndroidUtilitiesClass.dp(1), AndroidUtilitiesClass.dp(4), AndroidUtilitiesClass.dp(1))
-                        self._set_text_color(count_badge, th_col)
+                        apply_m3_type(count_badge, 'label_small', th_col, AndroidUtilitiesClass, tabular=True)
+                        count_badge.setPadding(dp(5), dp(1), dp(5), dp(1))
                         th_chip.addView(count_badge, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 6, 0, 0, 0))
                     th_chip.setOnClickListener(ThreatClickListener(l_num))
+                    attach_m3_spring(th_chip, None, 16, 10, AndroidUtilitiesClass)
                     threat_chip_row.addView(th_chip, LayoutHelper.createLinear(-2, -2, 0, 0, 0, 8, 0))
                 threat_chip_scroll.addView(threat_chip_row, LayoutHelper.createFrame(-2, -2))
-                content_box.addView(threat_chip_scroll, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 8))
+                content_box.addView(threat_chip_scroll, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 10))
             code_card = FrameLayout(context)
-            code_card_bg = GradientDrawable()
-            code_card_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(12)))
-            self._set_drawable_color(code_card_bg, code_bg)
-            self._set_drawable_stroke(code_card_bg, AndroidUtilitiesClass.dp(1), with_alpha(text_muted, 32 if is_dark else 20))
-            code_card.setBackground(code_card_bg)
+            code_r = float(dp(M3_SHAPE['lg_inc']))
+            code_card_bg = make_m3_surface_drawable(code_bg, [code_r] * 8, 0, dp(1), with_alpha(outline_var, 90 if is_dark else 70))
+            if code_card_bg:
+                code_card.setBackground(code_card_bg)
+            try:
+                code_card.setClipToOutline(True)
+            except Exception:
+                pass
             raw_lines = code_raw.split('\n')
             total_code_lines = len(raw_lines)
             SpannableStringBuilder = find_class('android.text.SpannableStringBuilder')
@@ -696,37 +716,37 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
             ForegroundColorSpan = find_class('android.text.style.ForegroundColorSpan')
             Spanned = find_class('android.text.Spanned')
             SPAN_EXCLUSIVE_EXCLUSIVE = getattr(Spanned, 'SPAN_EXCLUSIVE_EXCLUSIVE', 33) if Spanned else 33
-            th_crit_col = as_java_color(with_alpha(4294916912, 72 if is_dark else 48))
-            th_warn_col = as_java_color(with_alpha(4294286859, 72 if is_dark else 48))
-            no_color = as_java_color(with_alpha(text_muted, 136))
+            th_crit_col = as_java_color(with_alpha(crit_fg, 54 if is_dark else 38))
+            th_warn_col = as_java_color(with_alpha(warn_fg, 54 if is_dark else 38))
+            no_color = as_java_color(with_alpha(text_muted, 150))
             mono_tf = Typeface.MONOSPACE if Typeface else None
             editor_box = LinearLayoutClass(context)
             editor_box.setOrientation(LinearLayoutClass.HORIZONTAL)
             gutter_box = FrameLayout(context)
             gutter_bg = GradientDrawable()
-            self._set_drawable_color(gutter_bg, with_alpha(code_bg, 136 if is_dark else 64))
+            self._set_drawable_color(gutter_bg, gutter_col)
             gutter_box.setBackground(gutter_bg)
             gutter_tv = TextView(context)
             gutter_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
             if mono_tf:
                 gutter_tv.setTypeface(mono_tf)
             gutter_tv.setIncludeFontPadding(False)
-            gutter_tv.setLineSpacing(float(0), float(1.15))
-            self._set_text_color(gutter_tv, with_alpha(text_muted, 136))
-            gutter_tv.setPadding(AndroidUtilitiesClass.dp(6), AndroidUtilitiesClass.dp(8), AndroidUtilitiesClass.dp(6), AndroidUtilitiesClass.dp(8))
+            gutter_tv.setLineSpacing(float(0), float(1.2))
+            self._set_text_color(gutter_tv, no_color)
+            gutter_tv.setPadding(dp(8), dp(10), dp(8), dp(10))
             gutter_tv.setGravity(Gravity.RIGHT | Gravity.TOP)
             gutter_tv.setTextIsSelectable(False)
             gutter_box.addView(gutter_tv, LayoutHelper.createFrame(-2, -2))
             divider_v = View(context)
-            divider_v.setBackgroundColor(as_java_color(with_alpha(text_muted, 36 if is_dark else 22)))
+            divider_v.setBackgroundColor(as_java_color(with_alpha(outline_var, 100 if is_dark else 76)))
             code_tv = TextView(context)
             code_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
             if mono_tf:
                 code_tv.setTypeface(mono_tf)
             code_tv.setIncludeFontPadding(False)
-            code_tv.setLineSpacing(float(0), float(1.15))
+            code_tv.setLineSpacing(float(0), float(1.2))
             self._set_text_color(code_tv, text_primary)
-            code_tv.setPadding(AndroidUtilitiesClass.dp(10), AndroidUtilitiesClass.dp(8), AndroidUtilitiesClass.dp(12), AndroidUtilitiesClass.dp(8))
+            code_tv.setPadding(dp(12), dp(10), dp(14), dp(10))
             try:
                 code_tv.setTextIsSelectable(True)
             except Exception:
@@ -788,7 +808,7 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                 if line_i in threat_lines_map:
                     th_i = threat_lines_map[line_i]
                     th_c = th_i.get('level') == 'CRITICAL'
-                    fg_col = as_java_color(4294916912 if th_c else 4294286859)
+                    fg_col = as_java_color(crit_fg if th_c else warn_fg)
                     bg_col = th_crit_col if th_c else th_warn_col
                     g_spans.append((g_off, g_end, g_end + 1, fg_col, bg_col))
                     tag_str = f"  [{th_i.get('rule', 'ALERT')}]"
@@ -875,7 +895,7 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                                     if l_idx in threat_lines_map:
                                         th_i = threat_lines_map[l_idx]
                                         th_c = th_i.get('level') == 'CRITICAL'
-                                        fg_col = as_java_color(4294916912 if th_c else 4294286859)
+                                        fg_col = as_java_color(crit_fg if th_c else warn_fg)
                                         bg_col = th_crit_col if th_c else th_warn_col
                                         new_g_spans.append((ng_off, g_num_end, g_tot_end + 1, fg_col, bg_col))
                                     new_g_parts.append(g_txt)
@@ -915,12 +935,10 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                     more_tv.setText(_tr('pv_show_more_of_lines', p0=more_n, p1=total_code_lines))
                 else:
                     more_tv.setText(_tr('pv_collapse_code'))
-                more_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                more_tv.setTypeface(AndroidUtilitiesClass.bold())
-                self._set_text_color(more_tv, monet_accent)
+                apply_m3_type(more_tv, 'label_large', pri, AndroidUtilitiesClass)
                 more_tv.setGravity(Gravity.CENTER)
                 more_tv.setClickable(True)
-                more_tv.setPadding(AndroidUtilitiesClass.dp(8), AndroidUtilitiesClass.dp(9), AndroidUtilitiesClass.dp(8), AndroidUtilitiesClass.dp(2))
+                more_tv.setPadding(dp(8), dp(10), dp(8), dp(2))
 
                 class MoreLinesClickListener(dynamic_proxy(View.OnClickListener)):
 
@@ -941,19 +959,24 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
         if total_layers > 1:
             _style_tabs(0)
         viewer_holder.setMinimumHeight(code_card_min_h)
-        root.addView(viewer_holder, LayoutHelper.createLinear(-1, 0, 1.0, 0, 0, 0, 8))
+        root.addView(viewer_holder, LayoutHelper.createLinear(-1, 0, 1.0, 0, 0, 0, 12))
+        r_out = float(dp(25))
+        r_po = float(dp(22))
         close_frame = FrameLayout(context)
         close_bg = GradientDrawable()
-        close_bg.setCornerRadius(float(AndroidUtilitiesClass.dp(20)))
-        self._set_drawable_color(close_bg, monet_accent)
-        close_frame.setBackground(close_bg)
+        close_bg.setCornerRadii([r_out] * 8)
+        close_bg.setColor(as_java_color(pri))
+        close_frame.setBackground(_wrap_m3_ripple(close_bg, pri, [r_out] * 8, with_alpha(on_pri, 42)))
         close_frame.setClickable(True)
+        close_frame.setFocusable(True)
+        close_frame.setMinimumHeight(dp(50))
         close_txt = TextView(context)
         close_txt.setText(_tr('msg_close'))
-        close_txt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
-        close_txt.setTypeface(AndroidUtilitiesClass.bold())
-        self._set_text_color(close_txt, 4294967295 if is_dark_color(monet_accent) else 4280032031)
-        close_frame.addView(close_txt, LayoutHelper.createFrame(-2, -2, Gravity.CENTER))
+        close_txt.setSingleLine(True)
+        close_txt.setGravity(Gravity.CENTER)
+        apply_m3_type(close_txt, 'label_large', on_pri, AndroidUtilitiesClass)
+        close_frame.addView(close_txt, LayoutHelper.createFrame(-1, 50, Gravity.CENTER))
+        attach_m3_spring(close_frame, close_bg, [r_out] * 8, [r_po] * 8, AndroidUtilitiesClass)
 
         class CloseClickListener(dynamic_proxy(View.OnClickListener)):
 
@@ -964,7 +987,7 @@ def _show_payload_viewer(self, context: Any, unpacked_payloads: List[Dict[str, A
                 finally:
                     del v
         close_frame.setOnClickListener(CloseClickListener())
-        root.addView(close_frame, LayoutHelper.createLinear(-1, 42, 0, 0, 4, 0, 0))
+        root.addView(close_frame, LayoutHelper.createLinear(-1, 50, 0, 0, 0, 0, 0))
         try:
             sheet.setApplyTopPadding(False)
             sheet.setApplyBottomPadding(False)

@@ -23,8 +23,8 @@ __id__ = 'plugin_guard'
 __name__ = 'Plugin Guard'
 __description__ = 'Plugin security scanner. Detects hidden and malicious code via static and vector ML analysis. / Сканер безопасности плагинов с многоуровневым статическим и векторным ML-анализом.'
 __author__ = '@dekma0091 && @DefinitelyNotDekma'
-__version__ = '3.0'
-__icon__ = 'pixelcamera/14'
+__version__ = '3.1'
+__icon__ = 'pixelcamera/21'
 __min_version__ = '12.10.6'
 
 class PluginGuard(ScannerMixin, UIMixin, HookMixin, CacheMixin, CompatMixin, ModelMixin, SettingsMixin, BasePlugin):

@@ -53,7 +53,7 @@ def _get_scanner_ver() -> str:
             return str(__version__)
     except Exception:
         pass
-    return '3.0'
+    return '3.1'
 
 class ReportUI:
     SCORE_STATIC_BASE = 60.0
@@ -1780,10 +1780,10 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
             l_prs = [r_po, r_po, r_pi, r_pi, r_pi, r_pi, r_po, r_po]
             r_rest = [r_in, r_in, r_out, r_out, r_out, r_out, r_in, r_in]
             r_prs = [r_pi, r_pi, r_po, r_po, r_po, r_po, r_pi, r_pi]
-            left_btn, left_bt_tv = _make_m3_btn(_tr('rs_inspector', p0=len(unpacked_list)), pal['primary_container'] if pal.get('is_monet') else pal['surface_high'], pal['on_primary_container'] if pal.get('is_monet') else on_surface, lambda: self._show_payload_viewer(context, unpacked_list, ThemeClass, resources_provider), l_rest, l_prs, use_spring_gd=(not is_liquid_glass_active()), stroke_c=with_alpha(pal['outline_variant'], 110))
-            bottom_bar.addView(left_btn, LayoutHelper.createLinear(0, 50, 0.92, Gravity.CENTER_VERTICAL, 0, 0, 2, 0))
+            left_btn, left_bt_tv = _make_m3_btn(_tr('rs_inspector'), pal['primary_container'] if pal.get('is_monet') else pal['surface_high'], pal['on_primary_container'] if pal.get('is_monet') else on_surface, lambda: self._show_payload_viewer(context, unpacked_list, ThemeClass, resources_provider), l_rest, l_prs, use_spring_gd=(not is_liquid_glass_active()), stroke_c=with_alpha(pal['outline_variant'], 110))
+            bottom_bar.addView(left_btn, LayoutHelper.createLinear(0, 50, 1.0, Gravity.CENTER_VERTICAL, 0, 0, 2, 0))
             close_btn, _ = _make_m3_btn(_tr('rs_got_it'), v_accent, v_on_accent, dismiss_sheet, r_rest, r_prs)
-            bottom_bar.addView(close_btn, LayoutHelper.createLinear(0, 50, 1.08, Gravity.CENTER_VERTICAL))
+            bottom_bar.addView(close_btn, LayoutHelper.createLinear(0, 50, 1.0, Gravity.CENTER_VERTICAL, 2, 0, 0, 0))
             glass_targets.append((left_btn, (25, 4, 4, 25)))
         else:
             close_btn, _ = _make_m3_btn(_tr('rs_got_it'), v_accent, v_on_accent, dismiss_sheet, [r_out] * 8, [r_po] * 8)

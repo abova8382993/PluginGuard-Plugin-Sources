@@ -138,7 +138,7 @@
   "rs_high_code_complexity": "High code complexity ({p0:.1f})",
   "rs_important": "Important",
   "rs_in_database": "in database",
-  "rs_inspector": "Inspector ({p0})",
+  "rs_inspector": "Inspector",
   "rs_kb": "KB",
   "rs_lines": "lines",
   "rs_lines_2": "Lines",
