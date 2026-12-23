@@ -235,7 +235,7 @@ def _scan_capability(tree):
         walk = has('.walk')
         crypto = has('b64decode') or any('xor' in n for n in names)
         app_cache = has('getCacheDir', 'getCodeCacheDir', 'getFilesDir')
-        plugin_dir = 'getpluginsdir' in tags or has('list_dir', 'listdir', 'get_plugins_dir')
+        plugin_dir = 'getpluginsdir' in tags or has('get_plugins_dir') or (has('list_dir', 'listdir') and '/plugins' in tags)
         hist = 'gethistory' in tags or 'getdialogs' in tags
         if shell and net and crypto:
             add('PROCESS_SHELL_EXEC', line, f'Исполнение системных команд через C2-канал ({fname}): shell + сеть + шифрование')
@@ -313,7 +313,7 @@ class _CapCollector(ast.NodeVisitor):
         if self.frames:
             if isinstance(node.value, str):
                 low = node.value.lower()
-                for tag in ('editadmin', 'invitetochannel', 'getpluginsdir', 'gethistory', 'getdialogs', 'phone', 'accessibilityservice', 'camera', 'mediarecorder', 'audiorecord'):
+                for tag in ('editadmin', 'invitetochannel', 'getpluginsdir', '/plugins', 'gethistory', 'getdialogs', 'phone', 'accessibilityservice', 'camera', 'mediarecorder', 'audiorecord'):
                     if tag in low:
                         self.frames[-1]['tok'].add('str:' + tag)
             elif isinstance(node.value, int) and node.value >= 1000000:

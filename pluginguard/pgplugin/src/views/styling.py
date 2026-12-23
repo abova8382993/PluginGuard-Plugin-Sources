@@ -328,24 +328,38 @@ def build_m3_palette(theme_cls: Any, context: Any=None, resources_provider: Any=
         'info': inf, 'on_info': on_inf, 'info_container': inf_c, 'on_info_container': on_inf_c,
     }
 
+_M3_CLS = {}
+_CSL_CACHE = {}
+_TF_CACHE = {}
+_CF_CACHE = {}
+
+def _m3_cls(name: str):
+    c = _M3_CLS.get(name)
+    if c is None:
+        c = find_class(name)
+        if c is not None:
+            _M3_CLS[name] = c
+    return c
+
 def apply_m3_type(tv: Any, role: str, color: int, util_cls: Any=None, tabular: bool=False):
     if tv is None:
         return
-    TypedValue = find_class('android.util.TypedValue')
-    Typeface = find_class('android.graphics.Typeface')
+    TypedValue = _m3_cls('android.util.TypedValue')
+    Typeface = _m3_cls('android.graphics.Typeface')
     sp_sz, is_med, track = M3_TYPE.get(role, (14.0, False, 0.015))
     try:
-        if TypedValue:
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, float(sp_sz))
-        else:
-            tv.setTextSize(2, float(sp_sz))
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP if TypedValue else 2, float(sp_sz))
     except Exception:
         pass
     _set_text_color(None, tv, color)
     try:
         if is_med:
-            tf = util_cls.getTypeface('fonts/rmedium.ttf') if util_cls and hasattr(util_cls, 'getTypeface') else (util_cls.bold() if util_cls and hasattr(util_cls, 'bold') else None)
-            if tf:
+            tf = _TF_CACHE.get('rmed')
+            if tf is None and util_cls:
+                tf = util_cls.getTypeface('fonts/rmedium.ttf') if hasattr(util_cls, 'getTypeface') else (util_cls.bold() if hasattr(util_cls, 'bold') else None)
+                if tf is not None:
+                    _TF_CACHE['rmed'] = tf
+            if tf is not None:
                 tv.setTypeface(tf)
         elif Typeface:
             tv.setTypeface(Typeface.DEFAULT)
@@ -394,18 +408,22 @@ def is_china_bullshit() -> bool:
 def _wrap_m3_ripple(content, bg_color: int, radii_px: List[float], ripple_color: int, stroke_px: int=0, stroke_color: int=0):
     if ripple_color == 0:
         return content
+    GradientDrawable = _m3_cls('android.graphics.drawable.GradientDrawable')
     if not is_china_bullshit():
-        RippleDrawable = find_class('android.graphics.drawable.RippleDrawable')
-        ColorStateList = find_class('android.content.res.ColorStateList')
-        GradientDrawable = find_class('android.graphics.drawable.GradientDrawable')
+        RippleDrawable = _m3_cls('android.graphics.drawable.RippleDrawable')
+        ColorStateList = _m3_cls('android.content.res.ColorStateList')
         if RippleDrawable and ColorStateList and GradientDrawable:
+            rc = as_java_color(ripple_color)
+            csl = _CSL_CACHE.get(rc)
+            if csl is None:
+                csl = ColorStateList.valueOf(rc)
+                if len(_CSL_CACHE) < 64:
+                    _CSL_CACHE[rc] = csl
             mask = GradientDrawable()
             mask.setCornerRadii(radii_px)
-            mask.setColor(as_java_color(0xFFFFFFFF))
-            csl = ColorStateList.valueOf(as_java_color(ripple_color))
+            mask.setColor(-1)
             return RippleDrawable(csl, content, mask)
-    StateListDrawable = find_class('android.graphics.drawable.StateListDrawable')
-    GradientDrawable = find_class('android.graphics.drawable.GradientDrawable')
+    StateListDrawable = _m3_cls('android.graphics.drawable.StateListDrawable')
     if StateListDrawable and GradientDrawable:
         pressed = GradientDrawable()
         pressed.setCornerRadii(radii_px)
@@ -419,7 +437,7 @@ def _wrap_m3_ripple(content, bg_color: int, radii_px: List[float], ripple_color:
     return content
 
 def make_m3_surface_drawable(bg_color: int, radii_px: List[float], ripple_color: int=0, stroke_px: int=0, stroke_color: int=0):
-    GradientDrawable = find_class('android.graphics.drawable.GradientDrawable')
+    GradientDrawable = _m3_cls('android.graphics.drawable.GradientDrawable')
     if not GradientDrawable:
         return None
     try:
@@ -1737,11 +1755,11 @@ _ICON_PNG_ALIASES = {'danger': 'critical', 'error': 'critical'}
 def _load_png_icon_drawable(icon_type: str, color: int, size_dp: int=18, context: Any=None):
     key = _ICON_PNG_ALIASES.get(icon_type, icon_type)
     try:
-        BitmapFactory = find_class('android.graphics.BitmapFactory')
-        BitmapDrawable = find_class('android.graphics.drawable.BitmapDrawable')
-        PorterDuff = find_class('android.graphics.PorterDuff$Mode')
-        PorterDuffColorFilter = find_class('android.graphics.PorterDuffColorFilter')
-        AU = find_class('org.telegram.messenger.AndroidUtilities')
+        BitmapFactory = _m3_cls('android.graphics.BitmapFactory')
+        BitmapDrawable = _m3_cls('android.graphics.drawable.BitmapDrawable')
+        PorterDuff = _m3_cls('android.graphics.PorterDuff$Mode')
+        PorterDuffColorFilter = _m3_cls('android.graphics.PorterDuffColorFilter')
+        AU = _m3_cls('org.telegram.messenger.AndroidUtilities')
         if not BitmapFactory or not BitmapDrawable or not PorterDuff or not PorterDuffColorFilter or not AU:
             return None
         bmp = _ICON_BMP_CACHE.get(key)
@@ -1756,14 +1774,20 @@ def _load_png_icon_drawable(icon_type: str, color: int, size_dp: int=18, context
         size_px = max(int(AU.dp(size_dp)), 1)
         res = context.getResources() if (context and hasattr(context, 'getResources')) else None
         if res is None:
-            ApplicationLoader = find_class('org.telegram.messenger.ApplicationLoader')
+            ApplicationLoader = _m3_cls('org.telegram.messenger.ApplicationLoader')
             app_ctx = ApplicationLoader.applicationContext if ApplicationLoader else None
             if app_ctx and hasattr(app_ctx, 'getResources'):
                 res = app_ctx.getResources()
         drw = BitmapDrawable(res, bmp) if res else BitmapDrawable(bmp)
         if hasattr(drw, 'setFilterBitmap'):
             drw.setFilterBitmap(True)
-        drw.setColorFilter(PorterDuffColorFilter(as_java_color(color), PorterDuff.SRC_IN))
+        jc = as_java_color(color)
+        cf = _CF_CACHE.get(jc)
+        if cf is None:
+            cf = PorterDuffColorFilter(jc, PorterDuff.SRC_IN)
+            if len(_CF_CACHE) < 64:
+                _CF_CACHE[jc] = cf
+        drw.setColorFilter(cf)
         drw.setBounds(0, 0, size_px, size_px)
         return drw
     except Exception:

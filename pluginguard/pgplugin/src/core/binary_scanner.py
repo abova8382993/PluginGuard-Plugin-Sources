@@ -323,13 +323,17 @@ def _scan_embedded_dex(self, dex_bytes: bytes, line: int=0, stats: Optional[Dict
                             if 'mypid' not in body_text:
                                 matched = True
                                 break
-                elif p_low == 'processbuilder':
-                    for m_sig, m_body in dex_methods_body:
-                        body_text = ' '.join(m_body).lower()
-                        if 'processbuilder' in body_text:
-                            if 'logcat' not in body_text or any((sh in body_text for sh in ('/bin/sh', 'su ', 'chmod', 'curl', 'wget'))):
-                                matched = True
-                                break
+                elif p_low in ('processbuilder', 'runtime;->exec', 'java/lang/runtime;->exec'):
+                    shell_bad = ('/bin/sh', '/bin/su', '/xbin/su', 'su -c', 'su ', 'chmod', 'chown', 'curl', 'wget', 'sh -c', 'toybox', 'busybox', 'nc ', 'rm -', 'dd ', 'iptables', 'screencap', 'pm install', 'am start', 'dexclassloader', 'http://', 'https://', '->forname', '->invoke')
+                    if not dex_methods_body:
+                        matched = any((p_low in s.lower() for s in all_symbols))
+                    else:
+                        for m_sig, m_body in dex_methods_body:
+                            body_text = ' '.join(m_body).lower()
+                            if p_low in body_text:
+                                if 'const-string "logcat"' not in body_text or any((sh in body_text for sh in shell_bad)):
+                                    matched = True
+                                    break
                 elif p_low in ('checkservertrusted', 'x509trustmanager;->checkservertrusted'):
                     for m_sig, m_body in dex_methods_body:
                         if '->checkservertrusted' in m_sig.lower():
@@ -344,7 +348,7 @@ def _scan_embedded_dex(self, dex_bytes: bytes, line: int=0, stats: Optional[Dict
                     break
     seen_rules = {r.get('rule') for r in reports}
     refl_targets = (
-        ('DEX_COMMAND_EXECUTION', ('java.lang.runtime', 'getruntime', 'processbuilder', '/system/bin/sh', '/system/bin/su', '"exec"')),
+        ('DEX_COMMAND_EXECUTION', ('java.lang.runtime', 'processbuilder', '/system/bin/sh', '/system/bin/su', '"exec"')),
         ('DEX_TELEGRAM_SESSION_THEFT', ('getauthkey', 'getsecretpkeys', 'cache4.db', 'tgnet.dat', 'userconfig.xml', 'passcode.xml')),
         ('DEX_SMS_TELEPHONY', ('smsmanager', 'sendtextmessage', 'sendmultiparttextmessage', 'getdeviceid', 'getsubscriberid', 'getimei')),
     )

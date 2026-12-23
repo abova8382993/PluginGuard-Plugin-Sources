@@ -8,6 +8,8 @@ import re
 import zipfile
 import traceback
 import json
+import threading
+from collections import Counter
 from typing import List, Dict, Any, Tuple, Optional
 from .styling import (
     as_java_color, with_alpha, is_dark_color, _theme_color, _get_monet_or_theme_accent,
@@ -24,6 +26,7 @@ from ..core.model_store import DEFAULT_VECTOR_THRESHOLD
 from android.view import View
 from java import dynamic_proxy
 from ui.bulletin import BulletinHelper
+from android_utils import run_on_ui_thread as _post_ui_next
 from client_utils import get_last_fragment
 from ..methods import (
     get_pg_instance, _tr, _plural_threats, _plural_layers, _plural_code_layers, load_asset_bytes,
@@ -184,7 +187,346 @@ class ReportUI:
             return formatted[:max_items]
         return formatted
 
-def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, reports: List[Dict[str, Any]], ai_stats: Dict[str, Any], has_critical: bool, file_path: str=''):
+_HM_OBF_RULES = frozenset(('OBFUSCATED_CODE_STRUCTURE', 'MULTI_LAYER_OBFUSCATION_UNPACKED', 'HIGH_ENTROPY_LITERAL_DETECTED', 'DYNAMIC_CODE_COMPILATION', 'DYNAMIC_CODE_EXECUTION', 'BYTE_XOR_DECRYPTION_LOOP', 'HIDDEN_XOR_PAYLOAD'))
+_HM_DEL_BYTES = bytes((9, 10, 11, 12, 13, 28, 29, 30, 31, 32)) + bytes(range(128, 256))
+
+def _hm_to_int_line(v) -> int:
+    try:
+        return int(v)
+    except Exception:
+        return 0
+
+def _hm_clean_rule_tl(rk, detail='') -> str:
+    vr = get_verdict_rule(rk) if rk else None
+    if vr and vr[0]:
+        return vr[0]
+    if rk and rk in ReportUI.RULES:
+        t_ru, t_en, _, _ = ReportUI.RULES[rk]
+        return t_ru if _is_russian() else t_en
+    if rk:
+        return rk.replace('_', ' ').capitalize()
+    return re.sub(r'^\[[^\]]+\]\s*', '', str(detail or '')).strip()[:48]
+
+def _hm_ascii_entropy(sec_txt: str) -> Tuple[int, float]:
+    if not sec_txt:
+        return 0, 0.0
+    sec_b = sec_txt.encode('utf-8', 'ignore').translate(None, _HM_DEL_BYTES)
+    nws_len = len(sec_b)
+    if nws_len < 40:
+        return nws_len, 0.0
+    inv = 1.0 / nws_len
+    se = 0.0
+    for c in Counter(sec_b).values():
+        p = c * inv
+        se -= p * math.log2(p)
+    return nws_len, se
+
+def _read_plugin_icon(file_path: str, is_zip: bool=False) -> str:
+    if not file_path or not os.path.exists(file_path):
+        return ''
+    try:
+        if is_zip or file_path.lower().endswith(('.elyx', '.eaf', '.zip')):
+            with zipfile.ZipFile(file_path, 'r') as zf:
+                for zn in zf.namelist():
+                    if zn.endswith('metainfo.json'):
+                        mi = json.loads(zf.read(zn).decode('utf-8', 'ignore'))
+                        if isinstance(mi, dict) and mi.get('icon'):
+                            return str(mi['icon']).strip()
+                        break
+            return ''
+        with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+            for _ in range(120):
+                ln_s = f.readline()
+                if not ln_s:
+                    break
+                m = re.search('__icon__\\s*=\\s*["\\\']([^"\\\']+)["\\\']', ln_s)
+                if m:
+                    return m.group(1).strip()
+    except Exception:
+        pass
+    return ''
+
+def prepare_heatmap_data(reports: List[Dict[str, Any]], ai_stats: Dict[str, Any], file_path: str='') -> Dict[str, Any]:
+    reports = reports or []
+    ai_stats = ai_stats or {}
+    recovery = ai_stats.get('recovery')
+    partial = recovery is not None or ai_stats.get('status') == 'SYNTAX_ERROR'
+    recovery = recovery or {}
+    elyx_entries = list(ai_stats.get('elyx_entries') or [])
+    unverified = partial and not elyx_entries
+    code_label = _tr('rs_unverified_code' if unverified else 'rs_clean')
+    is_zip = bool(file_path and os.path.exists(file_path) and zipfile.is_zipfile(file_path))
+    icon_spec = _read_plugin_icon(file_path, is_zip=is_zip)
+    is_elyx_map = bool(elyx_entries or is_zip)
+    sectors = []
+    cat_counts = {'CRITICAL': 0, 'OBFUSCATED': 0, 'WARNING': 0, 'ASSET': 0, 'CODE': 0, 'META': 0}
+
+    def _pack_sector(idx, title, meta_line, c_lvl, titles, se=0.0, assets=0):
+        return {
+            'idx': idx,
+            'title': title,
+            'meta': meta_line,
+            'lvl': c_lvl,
+            'titles': list(dict.fromkeys([t for t in titles if t])),
+            'se': se,
+            'assets': assets,
+        }
+
+    if is_elyx_map:
+        if not elyx_entries and is_zip:
+            rep_by_mod = {}
+            for r in reports:
+                dt = str(r.get('detail', ''))
+                m_br = re.match(r'^\[([^\]]+)\]', dt)
+                if m_br:
+                    rep_by_mod.setdefault(m_br.group(1), []).append((r.get('level', ''), r.get('rule', ''), dt))
+            try:
+                with zipfile.ZipFile(file_path, 'r') as zf:
+                    for it in zf.infolist():
+                        if it.is_dir():
+                            continue
+                        fn_l = it.filename.lower()
+                        kind = 'DEX' if fn_l.endswith('.dex') else 'SO' if fn_l.endswith('.so') else 'PYC' if fn_l.endswith(('.pyc', '.pyo')) else 'PY' if fn_l.endswith(('.py', '.pyw')) else ''
+                        if not kind:
+                            continue
+                        elyx_entries.append({'name': it.filename, 'kind': kind, 'size': int(it.file_size or 0), 'lines': max(1, int(it.file_size or 0) // 45) if kind in ('PY', 'PYC') else 0, 'se': 0.0, 'reps': rep_by_mod.get(it.filename, [])})
+            except Exception:
+                pass
+
+        def _short_mod(fn):
+            parts = [p for p in str(fn).replace('\\', '/').split('/') if p]
+            return '/'.join(parts[-2:]) if len(parts) >= 3 else (parts[-1] if parts else str(fn))
+
+        raw_items = []
+        for e in elyx_entries:
+            m_reps = e.get('reps') or []
+            m_crit = [rp for rp in m_reps if rp[0] == 'CRITICAL']
+            m_obf = [rp for rp in m_reps if rp[1] in _HM_OBF_RULES]
+            m_warn = [rp for rp in m_reps if rp[0] in ('HIGH', 'WARNING')]
+            m_se = float(e.get('se', 0.0) or 0.0)
+            m_kind = e.get('kind', 'PY')
+            if m_crit:
+                lvl = 'CRITICAL'
+                tl_list = [_hm_clean_rule_tl(rp[1], rp[2] if len(rp) > 2 else '') for rp in m_crit[:3]]
+            elif m_obf or m_se >= 5.5:
+                lvl = 'OBFUSCATED'
+                tl_list = [_hm_clean_rule_tl(rp[1], rp[2] if len(rp) > 2 else '') for rp in m_obf[:3]] or [_tr('rs_high_code_complexity', p0=m_se)]
+            elif m_warn:
+                lvl = 'WARNING'
+                tl_list = [_hm_clean_rule_tl(rp[1], rp[2] if len(rp) > 2 else '') for rp in m_warn[:3]]
+            elif m_kind in ('DEX', 'SO'):
+                lvl = 'ASSET'
+                tl_list = [_tr('rs_native_so_library') if m_kind == 'SO' else _tr('rs_embedded_dex_payload')]
+            else:
+                lvl = 'CODE'
+                tl_list = [_tr('rs_no_threats_or_anomalies_detected')]
+            raw_items.append((e, lvl, tl_list, m_se))
+
+        prio_map = {'CRITICAL': 0, 'OBFUSCATED': 1, 'WARNING': 2, 'ASSET': 3, 'CODE': 4}
+        flagged_items = [x for x in raw_items if x[1] != 'CODE']
+        clean_items = [x for x in raw_items if x[1] == 'CODE']
+        flagged_items.sort(key=lambda x: (prio_map.get(x[1], 9), -len(x[2]), x[0].get('name', '')))
+        total_mods = max(1, len(raw_items))
+        target_cells = 16 if total_mods > 8 else 8
+        keep_flagged_n = min(len(flagged_items), target_cells - (1 if clean_items else 0))
+        shown_entries = []
+        for item in flagged_items[:keep_flagged_n]:
+            e, lvl, tl_list, m_se = item
+            m_kind = e.get('kind', 'PY')
+            if m_kind in ('DEX', 'SO'):
+                sz_kb = max(1, int(round(float(e.get('size', 0)) / 1024.0)))
+                meta_s = f"{m_kind}, {sz_kb} {_tr('rs_kb')}"
+            else:
+                k_lbl = _tr('rs_pyc_bytecode') if m_kind == 'PYC' else _tr('rs_py_source')
+                meta_s = f"{e.get('lines', 0)} {_tr('rs_lines')}, {k_lbl}"
+            shown_entries.append((_short_mod(e.get('name', '')), meta_s, lvl, tl_list, m_se, 1 if m_kind in ('DEX', 'SO') else 0))
+
+        if len(flagged_items) > keep_flagged_n:
+            overflow = flagged_items[keep_flagged_n:]
+            shown_entries[-1] = (
+                f"{_tr('rs_other_flagged')} ({len(overflow) + 1})",
+                ', '.join((_short_mod(x[0].get('name', '')) for x in overflow[:3])),
+                flagged_items[keep_flagged_n - 1][1],
+                list(dict.fromkeys([t for x in overflow for t in x[2]]))[:3],
+                max((x[3] for x in overflow), default=0.0),
+                0,
+            )
+
+        rem_slots = max(0, target_cells - len(shown_entries))
+        if clean_items and rem_slots > 0:
+            n_clean = len(clean_items)
+            if n_clean <= rem_slots:
+                groups = [[x] for x in clean_items]
+            else:
+                base_q, extra_r = divmod(n_clean, rem_slots)
+                groups = []
+                pos = 0
+                for gi in range(rem_slots):
+                    sz = base_q + (1 if gi < extra_r else 0)
+                    groups.append(clean_items[pos:pos + sz])
+                    pos += sz
+            for grp in groups:
+                if len(grp) == 1:
+                    e = grp[0][0]
+                    m_kind = e.get('kind', 'PY')
+                    k_lbl = _tr('rs_pyc_bytecode') if m_kind == 'PYC' else _tr('rs_py_source')
+                    shown_entries.append((_short_mod(e.get('name', '')), f"{e.get('lines', 0)} {_tr('rs_lines')}, {k_lbl}", 'CODE', grp[0][2], grp[0][3], 0))
+                else:
+                    grp_lines = sum((x[0].get('lines', 0) for x in grp))
+                    names_prev = ', '.join((_short_mod(x[0].get('name', '')).rsplit('.', 1)[0] for x in grp[:3]))
+                    if len(grp) > 3:
+                        names_prev += f" +{len(grp) - 3}"
+                    shown_entries.append((
+                        f"{_tr('rs_clean_modules')} ({len(grp)})",
+                        f"{grp_lines} {_tr('rs_lines')}, {names_prev}",
+                        'CODE',
+                        [_tr('rs_all_modules_in_this_group')],
+                        0.0,
+                        0,
+                    ))
+        if not shown_entries:
+            shown_entries.append((_tr('rs_empty_archive'), _tr('rs_no_code_modules_found'), 'META', [_tr('rs_no_executable_code_found')], 0.0, 0))
+
+        for idx, (ttl, mta, lvl, tll, m_se, m_ast) in enumerate(shown_entries):
+            cat_counts[lvl] += 1
+            sectors.append(_pack_sector(idx, ttl, mta, lvl, tll, se=m_se, assets=m_ast))
+
+        num_cells = len(sectors)
+        cols, rows = 8, 1 if num_cells <= 8 else 2
+        total_src_lines = sum((e.get('lines', 0) for e in elyx_entries))
+        hdr_title = _tr('rs_archive_module_map')
+        hdr_count = f"{len(raw_items)} {_tr('rs_mods')}, {total_src_lines} {_tr('rs_lines')}" if total_src_lines else f"{len(raw_items)} {_tr('rs_modules')}"
+    else:
+        file_lines = []
+        if not partial and file_path and os.path.exists(file_path):
+            try:
+                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    file_lines = f.readlines()
+            except Exception:
+                pass
+        max_rep_line = 0
+        reps_by_line = {}
+        for r in reports:
+            ln_r = _hm_to_int_line(r.get('line', 0))
+            if ln_r > 0:
+                if ln_r > max_rep_line:
+                    max_rep_line = ln_r
+                reps_by_line.setdefault(ln_r, []).append(r)
+        total_lines = len(file_lines) or recovery.get('lines') or max(max_rep_line, 100)
+        asset_lines = set((int(x) for x in (ai_stats.get('asset_lines') or ()) if x))
+        raw_asset_spans = ai_stats.get('asset_spans')
+        if raw_asset_spans is None and file_lines:
+            try:
+                _bins = scan_code_bins(''.join(file_lines), include_assets=True, allow_kpa=False)
+                asset_lines.update(_bins.get('asset_lines', ()))
+                raw_asset_spans = _bins.get('asset_spans', [])
+            except Exception:
+                raw_asset_spans = []
+        line_masks = {}
+        for _sp in (raw_asset_spans or ()):
+            if not isinstance(_sp, (list, tuple)) or len(_sp) < 4:
+                continue
+            _l1, _c1, _l2, _c2 = int(_sp[0]), int(_sp[1]), int(_sp[2]), int(_sp[3])
+            if _l1 <= 0:
+                continue
+            if _l1 == _l2:
+                line_masks.setdefault(_l1, []).append((max(0, _c1), max(0, _c2)))
+            else:
+                line_masks.setdefault(_l1, []).append((max(0, _c1), -1))
+                if _l2 - _l1 > 1:
+                    asset_lines.update(range(_l1 + 1, _l2))
+                line_masks.setdefault(_l2, []).append((0, max(0, _c2)))
+
+        num_cells, cols, rows = 16, 8, 2
+        step = max(1, int(math.ceil(total_lines / float(num_cells))))
+        if partial:
+            num_cells = (total_lines + step - 1) // step
+            cols = min(cols, num_cells)
+            rows = (num_cells + cols - 1) // cols
+        n_file_lines = len(file_lines)
+        sorted_rep_lines = sorted(reps_by_line.keys())
+        rep_ptr = 0
+        n_rep_lines = len(sorted_rep_lines)
+        for idx in range(num_cells):
+            l_start = min(total_lines, idx * step + 1)
+            l_end = min(total_lines, (idx + 1) * step)
+            span_lines = max(1, l_end - l_start + 1)
+            sec_reps = []
+            while rep_ptr < n_rep_lines and sorted_rep_lines[rep_ptr] < l_start:
+                rep_ptr += 1
+            scan_p = rep_ptr
+            while scan_p < n_rep_lines and sorted_rep_lines[scan_p] <= l_end:
+                sec_reps.extend(reps_by_line[sorted_rep_lines[scan_p]])
+                scan_p += 1
+            rep_ptr = scan_p
+            sec_parts = []
+            asset_hits = 0
+            if n_file_lines:
+                hi = min(n_file_lines, l_end)
+                for ln in range(l_start, hi + 1):
+                    if ln in asset_lines:
+                        asset_hits += 1
+                        continue
+                    raw_ln = file_lines[ln - 1]
+                    spans_ln = line_masks.get(ln)
+                    if spans_ln:
+                        asset_hits += 1
+                        bl = bytearray(raw_ln.encode('utf-8', 'ignore'))
+                        bl_len = len(bl)
+                        for _cs, _ce in spans_ln:
+                            _e_pos = bl_len if _ce < 0 or _ce > bl_len else _ce
+                            if 0 <= _cs < _e_pos:
+                                bl[_cs:_e_pos] = b' ' * (_e_pos - _cs)
+                        sec_parts.append(bl.decode('utf-8', 'ignore'))
+                    else:
+                        sec_parts.append(raw_ln)
+            sec_txt = ''.join(sec_parts)
+            nws_len, se = _hm_ascii_entropy(sec_txt)
+            crit_list = [r for r in sec_reps if r.get('level') == 'CRITICAL']
+            warn_list = [r for r in sec_reps if r.get('level') in ('HIGH', 'WARNING')]
+            obf_list = [r for r in sec_reps if not r.get('partial') and r.get('rule') in _HM_OBF_RULES]
+            if crit_list:
+                c_lvl = 'CRITICAL'
+                titles = [_hm_clean_rule_tl(r.get('rule'), r.get('detail', '')) for r in crit_list[:3]]
+            elif obf_list or se >= 5.5:
+                c_lvl = 'OBFUSCATED'
+                titles = [_hm_clean_rule_tl(r.get('rule'), r.get('detail', '')) for r in obf_list[:2]] or [_tr('rs_obfuscated_or_encrypted_code')]
+            elif warn_list:
+                c_lvl = 'WARNING'
+                titles = [_hm_clean_rule_tl(r.get('rule'), r.get('detail', '')) for r in warn_list[:3]]
+            elif asset_hits >= max(1, int(span_lines * 0.25)):
+                c_lvl = 'ASSET'
+                titles = [_tr('rs_embedded_asset_dex_lines', p0=asset_hits)]
+            elif nws_len >= 20 or not n_file_lines:
+                c_lvl = 'CODE'
+                titles = [code_label if partial else _tr('rs_executable_code_clean')]
+            else:
+                c_lvl = 'META'
+                titles = [_tr('rs_comments_whitespace_or_metadata')]
+            pct = max(1, int(round(100.0 * span_lines / float(total_lines))))
+            s_title = f"{_tr('rs_sector')} {idx + 1}"
+            s_meta = f"{_tr('rs_lines_2')} {l_start}–{l_end} ({pct}%)"
+            cat_counts[c_lvl] += 1
+            sectors.append(_pack_sector(idx, s_title, s_meta, c_lvl, titles, se=se, assets=asset_hits))
+
+        hdr_title = _tr('rs_code_sector_map')
+        hdr_count = f"{total_lines} {_tr('rs_lines')}, {num_cells} {_tr('rs_sec')}"
+
+    return {
+        'sectors': sectors,
+        'cat_counts': cat_counts,
+        'num_cells': num_cells,
+        'cols': cols,
+        'rows': rows,
+        'hdr_title': hdr_title,
+        'hdr_count': hdr_count,
+        'is_elyx_map': is_elyx_map,
+        'unverified': unverified,
+        'code_label': code_label,
+        'icon_spec': icon_spec,
+    }
+
+def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, reports: List[Dict[str, Any]], ai_stats: Dict[str, Any], has_critical: bool, file_path: str='', heatmap_data: Optional[Dict[str, Any]]=None):
     try:
         BottomSheet = find_class('org.telegram.ui.ActionBar.BottomSheet')
         ThemeClass = find_class('org.telegram.ui.ActionBar.Theme')
@@ -300,32 +642,36 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
             scroll_view.addView(scroll_layout, LayoutHelper.createFrame(-1, -2))
         sheet_root.addView(scroll_view, LayoutHelper.createFrame(-1, -2))
 
+        LongClick = find_class('android.view.View$OnLongClickListener')
+
+        class RowLongClickListener(dynamic_proxy(LongClick)):
+
+            def __init__(self_l, text_to_copy: str):
+                super().__init__()
+                self_l.text_to_copy = text_to_copy
+
+            def onLongClick(self_l, v):
+                try:
+                    _vibrate(v, haptic_type='long')
+                    AndroidUtilitiesClass.addToClipboard(self_l.text_to_copy)
+                    BulletinHelper.show_success(_tr('rs_details_copied'))
+                    return True
+                except Exception:
+                    return False
+                finally:
+                    del v
+
         def create_copy_listener(text_to_copy: str):
-            LongClick = find_class('android.view.View$OnLongClickListener')
+            return RowLongClickListener(text_to_copy)
 
-            class RowLongClickListener(dynamic_proxy(LongClick)):
-
-                def onLongClick(self_l, v):
-                    try:
-                        _vibrate(v, haptic_type='long')
-                        AndroidUtilitiesClass.addToClipboard(text_to_copy)
-                        BulletinHelper.show_success(_tr('rs_details_copied'))
-                        return True
-                    except Exception:
-                        return False
-                    finally:
-                        del v
-
-            return RowLongClickListener()
-
-        def create_chip(text: str, fg_col: int, bg_col: int, icon_name: str='', stroke_col: int=0, icon_col: int=0):
+        def create_chip(text: str, fg_col: int, bg_col: int, icon_name: str='', stroke_col: int=0, icon_col: int=0, ripple: bool=True):
             chip = LinearLayoutClass(context)
             chip.setOrientation(LinearLayoutClass.HORIZONTAL)
             chip.setGravity(Gravity.CENTER_VERTICAL)
             chip.setMinimumHeight(dp(28))
             chip.setPadding(dp(10) if icon_name else dp(12), dp(5), dp(12), dp(5))
             r_pill = float(dp(M3_SHAPE['full']))
-            cbg = make_m3_surface_drawable(bg_col, [r_pill] * 8, with_alpha(fg_col, 32), dp(1) if stroke_col else 0, stroke_col)
+            cbg = make_m3_surface_drawable(bg_col, [r_pill] * 8, with_alpha(fg_col, 32) if ripple else 0, dp(1) if stroke_col else 0, stroke_col)
             if cbg:
                 chip.setBackground(cbg)
             if icon_name:
@@ -346,19 +692,8 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
             box.setOrientation(LinearLayoutClass.VERTICAL)
             cur_row = None
             cur_w = 0
-            MS = find_class('android.view.View$MeasureSpec')
             for ch, ch_txt in chip_items:
-                cw = 0
-                if MS and hasattr(ch, 'measure') and hasattr(ch, 'getMeasuredWidth'):
-                    try:
-                        ch.measure(MS.makeMeasureSpec(0, MS.UNSPECIFIED), MS.makeMeasureSpec(0, MS.UNSPECIFIED))
-                        mw = ch.getMeasuredWidth()
-                        if isinstance(mw, (int, float)) and mw > 0:
-                            cw = int(mw)
-                    except Exception:
-                        cw = 0
-                if cw <= 0:
-                    cw = dp(24 + len(str(ch_txt)) * 7)
+                cw = dp(34 + len(str(ch_txt)) * 7)
                 if cur_row is None or (cur_w + cw > avail_w and cur_w > 0):
                     cur_row = LinearLayoutClass(context)
                     cur_row.setOrientation(LinearLayoutClass.HORIZONTAL)
@@ -403,41 +738,22 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
         self._set_drawable_stroke(av_bg, dp(1), with_alpha(v_accent, 85))
         avatar_frame.setBackground(av_bg)
         icon_loaded = False
-        if file_path and os.path.exists(file_path):
+        icon_val = heatmap_data.get('icon_spec', '') if heatmap_data is not None else ''
+        if icon_val and '/' in icon_val:
             try:
-                icon_val = None
-                if file_path.lower().endswith(('.elyx', '.eaf', '.zip')):
-                    with zipfile.ZipFile(file_path, 'r') as zf:
-                        for zn in zf.namelist():
-                            if zn.endswith('metainfo.json'):
-                                mi = json.loads(zf.read(zn).decode('utf-8', 'ignore'))
-                                if isinstance(mi, dict) and mi.get('icon'):
-                                    icon_val = str(mi['icon']).strip()
-                                break
-                if not icon_val:
-                    with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                        for _ in range(120):
-                            ln_s = f.readline()
-                            if not ln_s:
-                                break
-                            m = re.search('__icon__\\s*=\\s*["\\\']([^"\\\']+)["\\\']', ln_s)
-                            if m:
-                                icon_val = m.group(1).strip()
-                                break
-                if icon_val and '/' in icon_val:
-                    pack_name, icon_idx_s = icon_val.split('/', 1)
-                    BackupImageView = find_class('org.telegram.ui.Components.BackupImageView')
-                    MediaDataController = find_class('org.telegram.messenger.MediaDataController')
-                    UserConfig = find_class('org.telegram.messenger.UserConfig')
-                    if BackupImageView and MediaDataController:
-                        biv = BackupImageView(context)
-                        biv.setRoundRadius(dp(14))
-                        sel_acc = getattr(UserConfig, 'selectedAccount', 0) if UserConfig else 0
-                        mdc = MediaDataController.getInstance(sel_acc)
-                        if mdc:
-                            mdc.setPlaceholderImageByIndex(biv, pack_name.strip(), int(icon_idx_s.strip()), '78_78')
-                            avatar_frame.addView(biv, LayoutHelper.createFrame(52, 52, Gravity.CENTER))
-                            icon_loaded = True
+                pack_name, icon_idx_s = icon_val.split('/', 1)
+                BackupImageView = find_class('org.telegram.ui.Components.BackupImageView')
+                MediaDataController = find_class('org.telegram.messenger.MediaDataController')
+                UserConfig = find_class('org.telegram.messenger.UserConfig')
+                if BackupImageView and MediaDataController:
+                    biv = BackupImageView(context)
+                    biv.setRoundRadius(dp(14))
+                    sel_acc = getattr(UserConfig, 'selectedAccount', 0) if UserConfig else 0
+                    mdc = MediaDataController.getInstance(sel_acc)
+                    if mdc:
+                        mdc.setPlaceholderImageByIndex(biv, pack_name.strip(), int(icon_idx_s.strip()), '78_78')
+                        avatar_frame.addView(biv, LayoutHelper.createFrame(52, 52, Gravity.CENTER))
+                        icon_loaded = True
             except Exception:
                 pass
         if not icon_loaded:
@@ -560,7 +876,7 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
         if has_native_so:
             chip_specs.append(('Native .so', pal['warning'], 'warning'))
         if chip_specs:
-            built_chips = [(create_chip(c_txt, on_surface, pal['surface_high'], c_ic, with_alpha(c_ac, 70), icon_col=c_ac), f'  {c_txt}') for c_txt, c_ac, c_ic in chip_specs]
+            built_chips = [(create_chip(c_txt, on_surface, pal['surface_high'], c_ic, with_alpha(c_ac, 70), icon_col=c_ac, ripple=False), f'  {c_txt}') for c_txt, c_ac, c_ic in chip_specs]
             hero_card.addView(_pack_chips_rows(built_chips, 6, 6), LayoutHelper.createLinear(-1, -2))
         scroll_layout.addView(hero_card, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 12))
 
@@ -993,327 +1309,84 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
             sec.addView(list_wrap, LayoutHelper.createLinear(-1, -2))
             return sec
 
-        def create_heatmap_card():
-            card = _mark_card(LinearLayoutClass(context))
-            card.setOrientation(LinearLayoutClass.VERTICAL)
-            card.setClipChildren(False)
-            card.setClipToPadding(False)
-            r_lg = float(dp(M3_SHAPE['lg']))
-            cbg = make_m3_surface_drawable(pal['surface_container'], [r_lg] * 8)
-            if cbg:
-                card.setBackground(cbg)
-            card.setPadding(dp(16), dp(14), dp(16), dp(14))
+        def _build_sector_style(c_lvl, uv_flag):
+            if c_lvl == 'CRITICAL':
+                return m3_mix(pal['surface_high'], pal['error'], 0.34 if is_dark else 0.24), pal['error'], pal['error'], 'critical'
+            if c_lvl == 'OBFUSCATED':
+                return m3_mix(pal['surface_high'], pal['tertiary'], 0.30 if is_dark else 0.22), pal['tertiary'], pal['tertiary'], 'code'
+            if c_lvl == 'WARNING':
+                return m3_mix(pal['surface_high'], pal['warning'], 0.28 if is_dark else 0.20), pal['warning'], pal['warning'], 'warning'
+            if c_lvl == 'ASSET':
+                return m3_mix(pal['surface_high'], pal['info'], 0.28 if is_dark else 0.20), pal['info'], pal['info'], 'folder'
+            if c_lvl == 'CODE' and not uv_flag:
+                return m3_mix(pal['surface_high'], pal['success_container'], 0.30 if is_dark else 0.42), with_alpha(on_surface, 170), pal['success'], ''
+            return pal['surface_highest'], with_alpha(on_surface_var, 115), pal['outline_variant'], ''
 
-            OBF_RULES = {'OBFUSCATED_CODE_STRUCTURE', 'MULTI_LAYER_OBFUSCATION_UNPACKED', 'HIGH_ENTROPY_LITERAL_DETECTED', 'DYNAMIC_CODE_COMPILATION', 'DYNAMIC_CODE_EXECUTION', 'BYTE_XOR_DECRYPTION_LOOP', 'HIDDEN_XOR_PAYLOAD'}
-
-            def _to_int_line(v):
-                try:
-                    return int(v)
-                except Exception:
-                    return 0
-
-            def _clean_rule_tl(rk, detail=''):
-                vr = get_verdict_rule(rk) if rk else None
-                if vr and vr[0]:
-                    return vr[0]
-                if rk and rk in ReportUI.RULES:
-                    t_ru, t_en, _, _ = ReportUI.RULES[rk]
-                    return t_ru if _is_russian() else t_en
-                if rk:
-                    return rk.replace('_', ' ').capitalize()
-                return re.sub(r'^\[[^\]]+\]\s*', '', str(detail or '')).strip()[:48]
-
-            def _fmt_tl(rep):
-                if not rep:
-                    return ''
-                return _clean_rule_tl(rep.get('rule'), rep.get('detail', ''))
-
-            def _build_sector(idx, title, meta_line, c_lvl, titles, se=0.0, assets=0):
-                if c_lvl == 'CRITICAL':
-                    c_col = m3_mix(pal['surface_high'], pal['error'], 0.34 if is_dark else 0.24)
-                    c_fg, c_sc, ic_name = pal['error'], pal['error'], 'critical'
-                elif c_lvl == 'OBFUSCATED':
-                    c_col = m3_mix(pal['surface_high'], pal['tertiary'], 0.30 if is_dark else 0.22)
-                    c_fg, c_sc, ic_name = pal['tertiary'], pal['tertiary'], 'code'
-                elif c_lvl == 'WARNING':
-                    c_col = m3_mix(pal['surface_high'], pal['warning'], 0.28 if is_dark else 0.20)
-                    c_fg, c_sc, ic_name = pal['warning'], pal['warning'], 'warning'
-                elif c_lvl == 'ASSET':
-                    c_col = m3_mix(pal['surface_high'], pal['info'], 0.28 if is_dark else 0.20)
-                    c_fg, c_sc, ic_name = pal['info'], pal['info'], 'folder'
-                elif c_lvl == 'CODE' and not unverified:
-                    c_col = m3_mix(pal['surface_high'], pal['success_container'], 0.30 if is_dark else 0.42)
-                    c_fg, c_sc, ic_name = with_alpha(on_surface, 170), pal['success'], ''
-                else:
-                    c_col = pal['surface_highest']
-                    c_fg, c_sc, ic_name = with_alpha(on_surface_var, 115), pal['outline_variant'], ''
-                return {
-                    'idx': idx,
-                    'title': title,
-                    'meta': meta_line,
-                    'lvl': c_lvl,
+        def _populate_heatmap_card(card, hm_data):
+            card.removeAllViews()
+            hm_unverified = hm_data['unverified']
+            hm_code_label = hm_data['code_label']
+            is_elyx_map = hm_data['is_elyx_map']
+            cat_counts = hm_data['cat_counts']
+            num_cells = hm_data['num_cells']
+            cols = hm_data['cols']
+            rows = hm_data['rows']
+            style_cache = {}
+            sectors_info = []
+            for s in hm_data['sectors']:
+                lvl = s['lvl']
+                st = style_cache.get(lvl)
+                if st is None:
+                    st = _build_sector_style(lvl, hm_unverified)
+                    style_cache[lvl] = st
+                c_col, c_fg, c_sc, ic_name = st
+                sectors_info.append({
+                    'idx': s['idx'],
+                    'title': s['title'],
+                    'meta': s['meta'],
+                    'lvl': lvl,
                     'col': c_col,
                     'fg': c_fg,
                     'sc': c_sc,
                     'icon': ic_name,
-                    'titles': list(dict.fromkeys([t for t in titles if t])),
-                    'se': se,
-                    'assets': assets,
-                }
-
-            elyx_entries = list(ai_stats.get('elyx_entries') or [])
-            is_zip = bool(file_path and os.path.exists(file_path) and zipfile.is_zipfile(file_path))
-            is_elyx_map = bool(elyx_entries or is_zip)
-            sectors_info = []
-            cat_counts = {'CRITICAL': 0, 'OBFUSCATED': 0, 'WARNING': 0, 'ASSET': 0, 'CODE': 0, 'META': 0}
-
-            if is_elyx_map:
-                if not elyx_entries and is_zip:
-                    rep_by_mod = {}
-                    for r in reports:
-                        dt = str(r.get('detail', ''))
-                        m_br = re.match(r'^\[([^\]]+)\]', dt)
-                        if m_br:
-                            rep_by_mod.setdefault(m_br.group(1), []).append((r.get('level', ''), r.get('rule', ''), dt))
-                    try:
-                        with zipfile.ZipFile(file_path, 'r') as zf:
-                            for it in zf.infolist():
-                                if it.is_dir():
-                                    continue
-                                fn_l = it.filename.lower()
-                                kind = 'DEX' if fn_l.endswith('.dex') else 'SO' if fn_l.endswith('.so') else 'PYC' if fn_l.endswith(('.pyc', '.pyo')) else 'PY' if fn_l.endswith(('.py', '.pyw')) else ''
-                                if not kind:
-                                    continue
-                                elyx_entries.append({'name': it.filename, 'kind': kind, 'size': int(it.file_size or 0), 'lines': max(1, int(it.file_size or 0) // 45) if kind in ('PY', 'PYC') else 0, 'se': 0.0, 'reps': rep_by_mod.get(it.filename, [])})
-                    except Exception:
-                        pass
-
-                def _short_mod(fn):
-                    parts = [p for p in str(fn).replace('\\', '/').split('/') if p]
-                    return '/'.join(parts[-2:]) if len(parts) >= 3 else (parts[-1] if parts else str(fn))
-
-                raw_items = []
-                for e in elyx_entries:
-                    m_reps = e.get('reps') or []
-                    m_crit = [rp for rp in m_reps if rp[0] == 'CRITICAL']
-                    m_obf = [rp for rp in m_reps if rp[1] in OBF_RULES]
-                    m_warn = [rp for rp in m_reps if rp[0] in ('HIGH', 'WARNING')]
-                    m_se = float(e.get('se', 0.0) or 0.0)
-                    m_kind = e.get('kind', 'PY')
-                    if m_crit:
-                        lvl = 'CRITICAL'
-                        tl_list = [_clean_rule_tl(rp[1], rp[2] if len(rp) > 2 else '') for rp in m_crit[:3]]
-                    elif m_obf or m_se >= 5.5:
-                        lvl = 'OBFUSCATED'
-                        tl_list = [_clean_rule_tl(rp[1], rp[2] if len(rp) > 2 else '') for rp in m_obf[:3]] or [_tr('rs_high_code_complexity', p0=m_se)]
-                    elif m_warn:
-                        lvl = 'WARNING'
-                        tl_list = [_clean_rule_tl(rp[1], rp[2] if len(rp) > 2 else '') for rp in m_warn[:3]]
-                    elif m_kind in ('DEX', 'SO'):
-                        lvl = 'ASSET'
-                        tl_list = [_tr('rs_native_so_library') if m_kind == 'SO' else _tr('rs_embedded_dex_payload')]
-                    else:
-                        lvl = 'CODE'
-                        tl_list = [_tr('rs_no_threats_or_anomalies_detected')]
-                    raw_items.append((e, lvl, tl_list, m_se))
-
-                prio_map = {'CRITICAL': 0, 'OBFUSCATED': 1, 'WARNING': 2, 'ASSET': 3, 'CODE': 4}
-                flagged_items = [x for x in raw_items if x[1] != 'CODE']
-                clean_items = [x for x in raw_items if x[1] == 'CODE']
-                flagged_items.sort(key=lambda x: (prio_map.get(x[1], 9), -len(x[2]), x[0].get('name', '')))
-                total_mods = max(1, len(raw_items))
-                target_cells = 16 if total_mods > 8 else 8
-                keep_flagged_n = min(len(flagged_items), target_cells - (1 if clean_items else 0))
-                shown_entries = []
-                for idx, item in enumerate(flagged_items[:keep_flagged_n]):
-                    e, lvl, tl_list, m_se = item
-                    m_kind = e.get('kind', 'PY')
-                    if m_kind in ('DEX', 'SO'):
-                        sz_kb = max(1, int(round(float(e.get('size', 0)) / 1024.0)))
-                        meta_s = f"{m_kind}, {sz_kb} {_tr('rs_kb')}"
-                    else:
-                        k_lbl = _tr('rs_pyc_bytecode') if m_kind == 'PYC' else _tr('rs_py_source')
-                        meta_s = f"{e.get('lines', 0)} {_tr('rs_lines')}, {k_lbl}"
-                    shown_entries.append((_short_mod(e.get('name', '')), meta_s, lvl, tl_list, m_se, 1 if m_kind in ('DEX', 'SO') else 0))
-
-                if len(flagged_items) > keep_flagged_n:
-                    overflow = flagged_items[keep_flagged_n:]
-                    top_item = overflow[0]
-                    shown_entries[-1] = (
-                        f"{_tr('rs_other_flagged')} ({len(overflow) + 1})",
-                        ', '.join((_short_mod(x[0].get('name', '')) for x in overflow[:3])),
-                        flagged_items[keep_flagged_n - 1][1],
-                        list(dict.fromkeys([t for x in overflow for t in x[2]]))[:3],
-                        max((x[3] for x in overflow), default=0.0),
-                        0,
-                    )
-
-                rem_slots = max(0, target_cells - len(shown_entries))
-                if clean_items and rem_slots > 0:
-                    n_clean = len(clean_items)
-                    if n_clean <= rem_slots:
-                        groups = [[x] for x in clean_items]
-                    else:
-                        base_q, extra_r = divmod(n_clean, rem_slots)
-                        groups = []
-                        pos = 0
-                        for gi in range(rem_slots):
-                            sz = base_q + (1 if gi < extra_r else 0)
-                            groups.append(clean_items[pos:pos + sz])
-                            pos += sz
-                    for grp in groups:
-                        if len(grp) == 1:
-                            e = grp[0][0]
-                            m_kind = e.get('kind', 'PY')
-                            k_lbl = _tr('rs_pyc_bytecode') if m_kind == 'PYC' else _tr('rs_py_source')
-                            shown_entries.append((_short_mod(e.get('name', '')), f"{e.get('lines', 0)} {_tr('rs_lines')}, {k_lbl}", 'CODE', grp[0][2], grp[0][3], 0))
-                        else:
-                            grp_lines = sum((x[0].get('lines', 0) for x in grp))
-                            names_prev = ', '.join((_short_mod(x[0].get('name', '')).rsplit('.', 1)[0] for x in grp[:3]))
-                            if len(grp) > 3:
-                                names_prev += f" +{len(grp) - 3}"
-                            shown_entries.append((
-                                f"{_tr('rs_clean_modules')} ({len(grp)})",
-                                f"{grp_lines} {_tr('rs_lines')}, {names_prev}",
-                                'CODE',
-                                [_tr('rs_all_modules_in_this_group')],
-                                0.0,
-                                0,
-                            ))
-                if not shown_entries:
-                    shown_entries.append((_tr('rs_empty_archive'), _tr('rs_no_code_modules_found'), 'META', [_tr('rs_no_executable_code_found')], 0.0, 0))
-
-                for idx, (ttl, mta, lvl, tll, m_se, m_ast) in enumerate(shown_entries):
-                    cat_counts[lvl] += 1
-                    sectors_info.append(_build_sector(idx, ttl, mta, lvl, tll, se=m_se, assets=m_ast))
-
-                num_cells = len(sectors_info)
-                cols, rows = 8, 1 if num_cells <= 8 else 2
-                total_src_lines = sum((e.get('lines', 0) for e in elyx_entries))
-                hdr_title = _tr('rs_archive_module_map')
-                hdr_count = f"{len(raw_items)} {_tr('rs_mods')}, {total_src_lines} {_tr('rs_lines')}" if total_src_lines else f"{len(raw_items)} {_tr('rs_modules')}"
-            else:
-                file_lines = []
-                if not partial and file_path and os.path.exists(file_path):
-                    try:
-                        with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                            file_lines = f.readlines()
-                    except Exception:
-                        pass
-                total_lines = len(file_lines) or recovery.get('lines') or max([_to_int_line(r.get('line', 0)) for r in reports] + [100])
-                asset_lines = set((int(x) for x in (ai_stats.get('asset_lines') or ()) if x))
-                raw_asset_spans = ai_stats.get('asset_spans')
-                if raw_asset_spans is None and file_lines:
-                    try:
-                        _bins = scan_code_bins(''.join(file_lines), include_assets=True, allow_kpa=False)
-                        asset_lines.update(_bins.get('asset_lines', ()))
-                        raw_asset_spans = _bins.get('asset_spans', [])
-                    except Exception:
-                        raw_asset_spans = []
-                line_masks = {}
-                for _sp in (raw_asset_spans or ()):
-                    if not isinstance(_sp, (list, tuple)) or len(_sp) < 4:
-                        continue
-                    _l1, _c1, _l2, _c2 = int(_sp[0]), int(_sp[1]), int(_sp[2]), int(_sp[3])
-                    if _l1 <= 0:
-                        continue
-                    if _l1 == _l2:
-                        line_masks.setdefault(_l1, []).append((max(0, _c1), max(0, _c2)))
-                    else:
-                        line_masks.setdefault(_l1, []).append((max(0, _c1), -1))
-                        if _l2 - _l1 > 1:
-                            asset_lines.update(range(_l1 + 1, _l2))
-                        line_masks.setdefault(_l2, []).append((0, max(0, _c2)))
-
-                num_cells, cols, rows = 16, 8, 2
-                step = max(1, int(math.ceil(total_lines / float(num_cells))))
-                if partial:
-                    num_cells = (total_lines + step - 1) // step
-                    cols = min(cols, num_cells)
-                    rows = (num_cells + cols - 1) // cols
-                for idx in range(num_cells):
-                    l_start = min(total_lines, idx * step + 1)
-                    l_end = min(total_lines, (idx + 1) * step)
-                    span_lines = max(1, l_end - l_start + 1)
-                    sec_reps = [r for r in reports if _to_int_line(r.get('line', 0)) > 0 and l_start <= _to_int_line(r.get('line', 0)) <= l_end]
-                    sec_parts = []
-                    asset_hits = 0
-                    if file_lines:
-                        for ln in range(l_start, min(len(file_lines), l_end) + 1):
-                            if ln in asset_lines:
-                                asset_hits += 1
-                                continue
-                            raw_ln = file_lines[ln - 1]
-                            spans_ln = line_masks.get(ln)
-                            if spans_ln:
-                                asset_hits += 1
-                                bl = bytearray(raw_ln.encode('utf-8', 'ignore'))
-                                bl_len = len(bl)
-                                for _cs, _ce in spans_ln:
-                                    _e_pos = bl_len if _ce < 0 or _ce > bl_len else _ce
-                                    if 0 <= _cs < _e_pos:
-                                        bl[_cs:_e_pos] = b' ' * (_e_pos - _cs)
-                                sec_parts.append(bl.decode('utf-8', 'ignore'))
-                            else:
-                                sec_parts.append(raw_ln)
-                    sec_txt = ''.join(sec_parts)
-                    sec_nws = ''.join((c for c in sec_txt if ord(c) < 128 and not c.isspace())) if sec_txt else ''
-                    se = 0.0
-                    if len(sec_nws) >= 40:
-                        f_s = {}
-                        for ch in sec_nws:
-                            f_s[ch] = f_s.get(ch, 0) + 1
-                        se = sum((-(c / len(sec_nws)) * math.log2(c / len(sec_nws)) for c in f_s.values()))
-                    crit_list = [r for r in sec_reps if r.get('level') == 'CRITICAL']
-                    warn_list = [r for r in sec_reps if r.get('level') in ('HIGH', 'WARNING')]
-                    obf_list = [r for r in sec_reps if not r.get('partial') and r.get('rule') in OBF_RULES]
-                    if crit_list:
-                        c_lvl = 'CRITICAL'
-                        titles = [_fmt_tl(r) for r in crit_list[:3]]
-                    elif obf_list or se >= 5.5:
-                        c_lvl = 'OBFUSCATED'
-                        titles = [_fmt_tl(r) for r in obf_list[:2]] or [_tr('rs_obfuscated_or_encrypted_code')]
-                    elif warn_list:
-                        c_lvl = 'WARNING'
-                        titles = [_fmt_tl(r) for r in warn_list[:3]]
-                    elif asset_hits >= max(1, int(span_lines * 0.25)):
-                        c_lvl = 'ASSET'
-                        titles = [_tr('rs_embedded_asset_dex_lines', p0=asset_hits)]
-                    elif len(sec_nws) >= 20 or not file_lines:
-                        c_lvl = 'CODE'
-                        titles = [code_label if partial else _tr('rs_executable_code_clean')]
-                    else:
-                        c_lvl = 'META'
-                        titles = [_tr('rs_comments_whitespace_or_metadata')]
-                    pct = max(1, int(round(100.0 * span_lines / float(total_lines))))
-                    s_title = f"{_tr('rs_sector')} {idx + 1}"
-                    s_meta = f"{_tr('rs_lines_2')} {l_start}–{l_end} ({pct}%)"
-                    cat_counts[c_lvl] += 1
-                    sectors_info.append(_build_sector(idx, s_title, s_meta, c_lvl, titles, se=se, assets=asset_hits))
-
-                hdr_title = _tr('rs_code_sector_map')
-                hdr_count = f"{total_lines} {_tr('rs_lines')}, {num_cells} {_tr('rs_sec')}"
+                    'titles': s['titles'],
+                    'se': s['se'],
+                    'assets': s['assets'],
+                })
 
             hdr = LinearLayoutClass(context)
             hdr.setOrientation(LinearLayoutClass.HORIZONTAL)
             hdr.setGravity(Gravity.CENTER_VERTICAL)
             t_v = TextView(context)
-            t_v.setText(hdr_title)
+            t_v.setText(hm_data['hdr_title'])
             apply_m3_type(t_v, 'title_medium', on_surface, AndroidUtilitiesClass)
             hdr.addView(t_v, LayoutHelper.createLinear(0, -2, 1.0, Gravity.CENTER_VERTICAL))
             lines_tv = TextView(context)
-            lines_tv.setText(hdr_count)
+            lines_tv.setText(hm_data['hdr_count'])
             apply_m3_type(lines_tv, 'label_small', on_surface_var, AndroidUtilitiesClass, tabular=True)
             hdr.addView(lines_tv, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL))
             card.addView(hdr, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 10))
 
             xray_bar = LinearLayoutClass(context)
             xray_bar.setOrientation(LinearLayoutClass.HORIZONTAL)
+            seg_drawables = {}
+            seg_r = float(dp(3))
             for s_inf in sectors_info:
+                col_k = s_inf['col']
+                base_sbg = seg_drawables.get(col_k)
+                if base_sbg is None:
+                    base_sbg = GradientDrawable()
+                    base_sbg.setCornerRadius(seg_r)
+                    self._set_drawable_color(base_sbg, col_k)
+                    seg_drawables[col_k] = base_sbg
+                    sbg = base_sbg
+                else:
+                    cs = base_sbg.getConstantState() if hasattr(base_sbg, 'getConstantState') else None
+                    sbg = cs.newDrawable() if cs is not None else GradientDrawable()
+                    if cs is None:
+                        sbg.setCornerRadius(seg_r)
+                        self._set_drawable_color(sbg, col_k)
                 seg = ViewCls(context)
-                sbg = GradientDrawable()
-                sbg.setCornerRadius(float(dp(3)))
-                self._set_drawable_color(sbg, s_inf['col'])
                 seg.setBackground(sbg)
                 xray_bar.addView(seg, LayoutHelper.createLinear(0, 6, 1.0, 0, 0, 2 if s_inf['idx'] < num_cells - 1 else 0, 0))
             card.addView(xray_bar, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 10))
@@ -1323,16 +1396,17 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
                 ('OBFUSCATED', _tr('rs_obfuscated'), pal['tertiary']),
                 ('WARNING', _tr('rs_warnings'), pal['warning']),
                 ('ASSET', _tr('rs_dex_native'), pal['info']),
-                ('CODE', code_label, pal['outline'] if unverified else pal['success']),
+                ('CODE', hm_code_label, pal['outline'] if hm_unverified else pal['success']),
                 ('META', _tr('rs_meta'), pal['outline']),
             ]
             shown_cats = [(k, lbl, lc) for k, lbl, lc in cat_meta if cat_counts[k] > 0]
             if shown_cats:
                 leg_chips = []
+                r_full = float(dp(M3_SHAPE['full']))
                 for c_k, c_lbl, c_col in shown_cats:
                     lchip = FrameLayout(context)
                     lc_bg = GradientDrawable()
-                    lc_bg.setCornerRadius(float(dp(M3_SHAPE['full'])))
+                    lc_bg.setCornerRadius(r_full)
                     self._set_drawable_color(lc_bg, with_alpha(c_col, 30 if is_dark else 24))
                     lchip.setBackground(lc_bg)
                     lchip.setPadding(dp(8), dp(3), dp(8), dp(3))
@@ -1391,9 +1465,10 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
                 'OBFUSCATED': _tr('rs_obfuscated'),
                 'WARNING': _tr('rs_warning'),
                 'ASSET': _tr('rs_dex_native'),
-                'CODE': code_label,
+                'CODE': hm_code_label,
                 'META': _tr('rs_meta'),
             }
+            overshoot_cls = find_class('android.view.animation.OvershootInterpolator')
             cell_refs = []
 
             def _select_sector(c_inf, animate_pop: bool=True):
@@ -1416,10 +1491,9 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
                 self._set_drawable_stroke(c_bg, dp(2), on_surface)
                 if animate_pop and hasattr(c_view, 'animate'):
                     c_view.animate().cancel()
-                    Overshoot = find_class('android.view.animation.OvershootInterpolator')
                     ca = c_view.animate().setStartDelay(0).scaleX(1.07).scaleY(1.07).setDuration(200)
-                    if Overshoot:
-                        ca.setInterpolator(Overshoot(1.8))
+                    if overshoot_cls:
+                        ca.setInterpolator(overshoot_cls(1.8))
                     ca.start()
                 if hasattr(c_view, 'setTranslationZ'):
                     c_view.setTranslationZ(float(dp(3)))
@@ -1441,6 +1515,21 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
                     meta_parts.append(f"DEX/BIN: {c_inf['assets']} {_tr('rs_ln')}")
                 meta_tv.setText('   '.join(meta_parts))
                 sub_tv.setText('\n'.join(c_inf['titles']))
+
+            class CellClick(dynamic_proxy(ViewCls.OnClickListener)):
+
+                def __init__(self_c, _inf):
+                    super().__init__()
+                    self_c._inf = _inf
+
+                def onClick(self_c, v):
+                    try:
+                        _vibrate(v)
+                        _select_sector(self_c._inf, animate_pop=True)
+                    except Exception:
+                        pass
+                    finally:
+                        del v
 
             for r_idx in range(rows):
                 rl = LinearLayoutClass(context)
@@ -1475,23 +1564,7 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
                         apply_m3_type(ctv, 'label_small', s_inf['fg'], AndroidUtilitiesClass, tabular=True)
                         cv.addView(ctv, LayoutHelper.createFrame(-1, -1, Gravity.CENTER))
                     cell_refs.append((cv, cbg))
-
-                    def _make_cell_click(_inf):
-
-                        class CellClick(dynamic_proxy(ViewCls.OnClickListener)):
-
-                            def onClick(self_c, v):
-                                try:
-                                    _vibrate(v)
-                                    _select_sector(_inf, animate_pop=True)
-                                except Exception:
-                                    pass
-                                finally:
-                                    del v
-
-                        return CellClick()
-
-                    cv.setOnClickListener(_make_cell_click(s_inf))
+                    cv.setOnClickListener(CellClick(s_inf))
                     rl.addView(cv, LayoutHelper.createLinear(0, 34, 1.0, 0, 0, mr, mb))
                 grid.addView(rl, LayoutHelper.createLinear(-1, -2))
             prio_order = {'CRITICAL': 0, 'OBFUSCATED': 1, 'WARNING': 2, 'ASSET': 3, 'CODE': 4, 'META': 5}
@@ -1499,6 +1572,43 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
             _select_sector(best_inf, animate_pop=False)
             card.addView(grid, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 10))
             card.addView(dbox, LayoutHelper.createLinear(-1, -2))
+
+        hm_deferred = [None]
+
+        def create_heatmap_card():
+            card = _mark_card(LinearLayoutClass(context))
+            card.setOrientation(LinearLayoutClass.VERTICAL)
+            card.setClipChildren(False)
+            card.setClipToPadding(False)
+            r_lg = float(dp(M3_SHAPE['lg']))
+            cbg = make_m3_surface_drawable(pal['surface_container'], [r_lg] * 8)
+            if cbg:
+                card.setBackground(cbg)
+            card.setPadding(dp(16), dp(14), dp(16), dp(14))
+            card.setMinimumHeight(dp(190))
+            if heatmap_data is not None:
+                hm_deferred[0] = (card, heatmap_data)
+            else:
+                ph = TextView(context)
+                ph.setText(_tr('rs_code_sector_map'))
+                apply_m3_type(ph, 'title_medium', on_surface, AndroidUtilitiesClass)
+                card.addView(ph, LayoutHelper.createLinear(-1, -2))
+
+                def _bg_hm():
+                    try:
+                        hm = prepare_heatmap_data(reports, ai_stats, file_path)
+                    except Exception:
+                        return
+
+                    def _apply_hm():
+                        try:
+                            if hasattr(sheet, 'isShowing') and not sheet.isShowing():
+                                return
+                            _populate_heatmap_card(card, hm)
+                        except Exception:
+                            pass
+                    _post_ui_next(_apply_hm)
+                threading.Thread(target=_bg_hm, daemon=True).start()
             return card
 
         if is_self_scan:
@@ -1598,15 +1708,9 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
             tech_text.append(f"{_tr('rs_dex_module')}: {dex_status_txt} ({round(ai_stats.get('dex_size', 0) / 1024.0, 1)} {_tr('rs_kb')})")
 
         scroll_layout.addView(create_heatmap_card(), LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 12))
-        radar_card = None if partial else create_m3_model_radar_card(
-            context, AndroidUtilitiesClass, pal, ai_stats, reports, m_ver, vector_verdict, tech_text,
-            has_static_danger=has_static_danger,
-            icon_fn=lambda iv, ic, col, sz: self._apply_icon_to_view(iv, ic, col, size_dp=sz, context=context)
-        )
-        if radar_card is not None:
-            scroll_layout.addView(radar_card, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 12))
-        else:
-            scroll_layout.addView(create_segmented_section(_tr('rs_audit'), tech_text, 'info', 'audit', collapsible=False, initially_collapsed=False, key_value_mode=True), LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 12))
+        radar_slot = _mark_card(FrameLayout(context))
+        radar_slot.setMinimumHeight(dp(220) if not partial else dp(120))
+        scroll_layout.addView(radar_slot, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 12))
         if getattr(self, '_last_dump_folder_name', None) and self.get_setting('save_debug_dumps', False):
             dump_text = f'Download/PluginGuard_Dumps/{self._last_dump_folder_name}'
             scroll_layout.addView(create_tonal_note_card(_tr('rs_dump'), dump_text, 'info', 'code', muted_surface=True), LayoutHelper.createLinear(-1, -2, 0, 0, 0, 0, 12))
@@ -1827,6 +1931,42 @@ def _show_report_bottom_sheet(self, context: Any, score: int, badge: str, report
 
         sheet.setCustomView(sheet_root)
         sheet.show()
+
+        def _mount_radar():
+            try:
+                if hasattr(sheet, 'isShowing') and not sheet.isShowing():
+                    return
+                rc = None if partial else create_m3_model_radar_card(
+                    context, AndroidUtilitiesClass, pal, ai_stats, reports, m_ver, vector_verdict, tech_text,
+                    has_static_danger=has_static_danger,
+                    icon_fn=lambda iv, ic, col, sz: self._apply_icon_to_view(iv, ic, col, size_dp=sz, context=context)
+                )
+                if rc is not None:
+                    radar_slot.addView(rc, LayoutHelper.createFrame(-1, -2))
+                else:
+                    radar_slot.addView(create_segmented_section(_tr('rs_audit'), tech_text, 'info', 'audit', collapsible=False, initially_collapsed=False, key_value_mode=True), LayoutHelper.createFrame(-1, -2))
+            except Exception:
+                pass
+
+        def _mount_hm():
+            try:
+                if hasattr(sheet, 'isShowing') and not sheet.isShowing():
+                    return
+                pair = hm_deferred[0]
+                if pair is not None:
+                    hm_deferred[0] = None
+                    _populate_heatmap_card(pair[0], pair[1])
+            except Exception:
+                pass
+            try:
+                _post_ui_next(_mount_radar)
+            except Exception:
+                pass
+
+        try:
+            _post_ui_next(_mount_hm)
+        except Exception:
+            _mount_hm()
         try:
             VA = find_class('android.animation.ValueAnimator')
             AUL = find_class('android.animation.ValueAnimator$AnimatorUpdateListener')

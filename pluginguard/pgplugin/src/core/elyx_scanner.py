@@ -13,6 +13,7 @@ from typing import List, Dict, Any, Tuple, Optional
 from android.view import View
 from java import dynamic_proxy
 from ui.bulletin import BulletinHelper
+from android_utils import run_on_ui_thread as _post_ui_next
 from client_utils import get_last_fragment
 from .static_scanner import scan_plugin_code
 from .pyc_dis import scan_pyc_data
@@ -477,6 +478,12 @@ def _scan_file_and_show_alert(self, file_path: str):
                 if len(last_lines) >= 2:
                     err_det = f'{err_det} ({last_lines[-2]})'
             score, badge, reports, ai_stats, has_critical = (0, _tr('elyx_error'), [{'level': 'CRITICAL', 'line': 0, 'rule': 'SCAN_ERROR', 'detail': err_det}], {}, True)
+        heatmap_data = None
+        try:
+            from ..views.report_sheet import prepare_heatmap_data
+            heatmap_data = prepare_heatmap_data(reports, ai_stats, file_path)
+        except Exception:
+            heatmap_data = None
 
         def _show_ui():
             try:
@@ -547,7 +554,13 @@ def _scan_file_and_show_alert(self, file_path: str):
                     context = install_btn.getContext()
                 if not context:
                     return
-                self._show_report_bottom_sheet(context, score, badge, reports, ai_stats, has_critical, file_path)
+
+                def _open_sheet():
+                    try:
+                        self._show_report_bottom_sheet(context, score, badge, reports, ai_stats, has_critical, file_path, heatmap_data=heatmap_data)
+                    except Exception as sheet_err:
+                        self.log(f'[PluginGuard DEBUG] _open_sheet exception: {sheet_err}\n{traceback.format_exc()}')
+                _post_ui_next(_open_sheet)
             except Exception as ui_err:
                 self.log(f'[PluginGuard DEBUG] _show_ui exception: {ui_err}\n{traceback.format_exc()}')
         run_on_ui_thread(_show_ui)
