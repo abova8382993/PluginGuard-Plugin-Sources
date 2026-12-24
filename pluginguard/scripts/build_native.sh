@@ -45,7 +45,7 @@ case "$1" in
         if [[ "$1" == --pgo-gen ]]; then
             tmp="$(mktemp -d)"
             trap 'rm -rf "$tmp"' EXIT
-            "$CXX" "${TARGET_FLAGS[@]}" -O2 -fPIC -fvisibility=hidden -I native/pg_accel -c debug/argus_pgo.cpp -o "$tmp/profile.o"
+            "$CXX" "${TARGET_FLAGS[@]}" -O2 -fPIC -fvisibility=hidden -I native/pg_accel -c "../PGO collect/argus_pgo.cpp" -o "$tmp/profile.o"
             if [ "$USE_SYS_CLANG" = "1" ]; then
                 pgo_split=1
                 compile_flags=(-fprofile-generate -fprofile-update=atomic -mllvm -disable-vp)
