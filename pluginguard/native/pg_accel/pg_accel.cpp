@@ -1360,6 +1360,48 @@ static inline int pg_has_sdot(void){
 
 __attribute__((target("dotprod"), noinline))
 static void v4_scan_sdot(const int8_t* zq, const int8_t* Zc, int nc, const int8_t* Zm, int nm, int proj_d, int32_t top5[5], int32_t* mmax_out){
+    if(proj_d == 256){
+        int8x16_t z0=vld1q_s8(zq),z1=vld1q_s8(zq+16),z2=vld1q_s8(zq+32),z3=vld1q_s8(zq+48);
+        int8x16_t z4=vld1q_s8(zq+64),z5=vld1q_s8(zq+80),z6=vld1q_s8(zq+96),z7=vld1q_s8(zq+112);
+        int8x16_t z8=vld1q_s8(zq+128),z9=vld1q_s8(zq+144),z10=vld1q_s8(zq+160),z11=vld1q_s8(zq+176);
+        int8x16_t z12=vld1q_s8(zq+192),z13=vld1q_s8(zq+208),z14=vld1q_s8(zq+224),z15=vld1q_s8(zq+240);
+        for(int r = 0; r < nc; r++){
+            const int8_t* b = Zc + (size_t)r * 256u;
+            int32x4_t a0=vdupq_n_s32(0),a1=vdupq_n_s32(0),a2=vdupq_n_s32(0),a3=vdupq_n_s32(0);
+            a0=vdotq_s32(a0,z0,vld1q_s8(b)); a1=vdotq_s32(a1,z1,vld1q_s8(b+16));
+            a2=vdotq_s32(a2,z2,vld1q_s8(b+32)); a3=vdotq_s32(a3,z3,vld1q_s8(b+48));
+            a0=vdotq_s32(a0,z4,vld1q_s8(b+64)); a1=vdotq_s32(a1,z5,vld1q_s8(b+80));
+            a2=vdotq_s32(a2,z6,vld1q_s8(b+96)); a3=vdotq_s32(a3,z7,vld1q_s8(b+112));
+            a0=vdotq_s32(a0,z8,vld1q_s8(b+128)); a1=vdotq_s32(a1,z9,vld1q_s8(b+144));
+            a2=vdotq_s32(a2,z10,vld1q_s8(b+160)); a3=vdotq_s32(a3,z11,vld1q_s8(b+176));
+            a0=vdotq_s32(a0,z12,vld1q_s8(b+192)); a1=vdotq_s32(a1,z13,vld1q_s8(b+208));
+            a2=vdotq_s32(a2,z14,vld1q_s8(b+224)); a3=vdotq_s32(a3,z15,vld1q_s8(b+240));
+            int32_t d = vaddvq_s32(vaddq_s32(vaddq_s32(a0,a1),vaddq_s32(a2,a3)));
+            if(d > top5[0]){
+                top5[0] = d;
+                for(int k = 0; k < 4 && top5[k] > top5[k + 1]; k++){
+                    int32_t tmp = top5[k]; top5[k] = top5[k + 1]; top5[k + 1] = tmp;
+                }
+            }
+        }
+        int32_t mmax = INT32_MIN;
+        for(int r = 0; r < nm; r++){
+            const int8_t* b = Zm + (size_t)r * 256u;
+            int32x4_t a0=vdupq_n_s32(0),a1=vdupq_n_s32(0),a2=vdupq_n_s32(0),a3=vdupq_n_s32(0);
+            a0=vdotq_s32(a0,z0,vld1q_s8(b)); a1=vdotq_s32(a1,z1,vld1q_s8(b+16));
+            a2=vdotq_s32(a2,z2,vld1q_s8(b+32)); a3=vdotq_s32(a3,z3,vld1q_s8(b+48));
+            a0=vdotq_s32(a0,z4,vld1q_s8(b+64)); a1=vdotq_s32(a1,z5,vld1q_s8(b+80));
+            a2=vdotq_s32(a2,z6,vld1q_s8(b+96)); a3=vdotq_s32(a3,z7,vld1q_s8(b+112));
+            a0=vdotq_s32(a0,z8,vld1q_s8(b+128)); a1=vdotq_s32(a1,z9,vld1q_s8(b+144));
+            a2=vdotq_s32(a2,z10,vld1q_s8(b+160)); a3=vdotq_s32(a3,z11,vld1q_s8(b+176));
+            a0=vdotq_s32(a0,z12,vld1q_s8(b+192)); a1=vdotq_s32(a1,z13,vld1q_s8(b+208));
+            a2=vdotq_s32(a2,z14,vld1q_s8(b+224)); a3=vdotq_s32(a3,z15,vld1q_s8(b+240));
+            int32_t d = vaddvq_s32(vaddq_s32(vaddq_s32(a0,a1),vaddq_s32(a2,a3)));
+            if(d > mmax) mmax = d;
+        }
+        *mmax_out = mmax;
+        return;
+    }
     for(int r = 0; r < nc; r++){
         const int8_t* b = Zc + (size_t)r * (size_t)proj_d;
         int i = 0;
@@ -1400,14 +1442,88 @@ static void v4_scan_sdot(const int8_t* zq, const int8_t* Zc, int nc, const int8_
     }
     *mmax_out = mmax;
 }
+
+template<int K>
+__attribute__((target("dotprod"), noinline))
+static void v4_scan_sdot_k(const int8_t* __restrict zq, const int8_t* __restrict Zc, int nc, const int8_t* __restrict Zm, int nm, int32_t top5[K][5], int32_t mmax_out[K]){
+    for(int r = 0; r < nc; r++){
+        const int8_t* b = Zc + (size_t)r * 256u;
+        int32x4_t acc[K];
+        #pragma unroll
+        for(int c = 0; c < K; c++) acc[c] = vdupq_n_s32(0);
+        #pragma clang loop unroll(disable)
+        for(int i = 0; i < 256; i += 16){
+            int8x16_t bv = vld1q_s8(b + i);
+            #pragma unroll
+            for(int c = 0; c < K; c++) acc[c] = vdotq_s32(acc[c], vld1q_s8(zq + (size_t)c * 256u + i), bv);
+        }
+        #pragma unroll
+        for(int c = 0; c < K; c++){
+            int32_t d = vaddvq_s32(acc[c]);
+            if(d > top5[c][0]){
+                top5[c][0] = d;
+                for(int k = 0; k < 4 && top5[c][k] > top5[c][k + 1]; k++){
+                    int32_t tmp = top5[c][k]; top5[c][k] = top5[c][k + 1]; top5[c][k + 1] = tmp;
+                }
+            }
+        }
+    }
+    int32_t mm[K];
+    #pragma unroll
+    for(int c = 0; c < K; c++) mm[c] = INT32_MIN;
+    for(int r = 0; r < nm; r++){
+        const int8_t* b = Zm + (size_t)r * 256u;
+        int32x4_t acc[K];
+        #pragma unroll
+        for(int c = 0; c < K; c++) acc[c] = vdupq_n_s32(0);
+        #pragma clang loop unroll(disable)
+        for(int i = 0; i < 256; i += 16){
+            int8x16_t bv = vld1q_s8(b + i);
+            #pragma unroll
+            for(int c = 0; c < K; c++) acc[c] = vdotq_s32(acc[c], vld1q_s8(zq + (size_t)c * 256u + i), bv);
+        }
+        #pragma unroll
+        for(int c = 0; c < K; c++){
+            int32_t d = vaddvq_s32(acc[c]);
+            if(d > mm[c]) mm[c] = d;
+        }
+    }
+    #pragma unroll
+    for(int c = 0; c < K; c++) mmax_out[c] = mm[c];
+}
 #endif
 
-static void eval_v4_one(const uint8_t* sp_ptr, int nnz, int wdim, int is_plugin, float* out3){
+static void eval_v4_prep(const uint8_t* sp_ptr, int nnz, int wdim, int is_plugin, int8_t zq[256], float* lin_out){
     int proj_d = g_v4_proj;
-    float proj[256];
-    for(int r = 0; r < proj_d; r++) proj[r] = 0.0f;
+    alignas(16) float proj[256];
     const float* w = is_plugin ? g_v4_wp : g_v4_wc;
     float lin = is_plugin ? g_v4_bp : g_v4_bc;
+    if(proj_d == 256){
+        for(int r = 0; r < 256; r++) proj[r] = 0.0f;
+        for(int t = 0; t < nnz; t++){
+            const uint8_t* p = sp_ptr + (size_t)t * 6u;
+            uint16_t idx = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+            float val = 0.0f;
+            memcpy(&val, p + 2, 4);
+            if((int)idx < wdim && (int)idx < dimv){
+                lin += w[idx] * val;
+                const int8_t* rowT = g_v4_wqT + (size_t)idx * 256u;
+                for(int r = 0; r < 256; r++) proj[r] += (float)rowT[r] * val;
+            }
+        }
+        double sq = 0.0;
+        for(int r = 0; r < 256; r++) sq += (double)proj[r] * (double)proj[r];
+        float inv = 1.0f / (sqrtf((float)sq) + 1e-6f);
+        for(int r = 0; r < 256; r++){
+            long qv = lrintf(proj[r] * inv * 127.0f);
+            if(qv < -127) qv = -127;
+            if(qv > 127) qv = 127;
+            zq[r] = (int8_t)qv;
+        }
+        *lin_out = lin;
+        return;
+    }
+    for(int r = 0; r < proj_d; r++) proj[r] = 0.0f;
     for(int t = 0; t < nnz; t++){
         const uint8_t* p = sp_ptr + (size_t)t * 6u;
         uint16_t idx = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
@@ -1422,13 +1538,34 @@ static void eval_v4_one(const uint8_t* sp_ptr, int nnz, int wdim, int is_plugin,
     double sq = 0.0;
     for(int r = 0; r < proj_d; r++) sq += (double)proj[r] * (double)proj[r];
     float inv = 1.0f / (sqrtf((float)sq) + 1e-6f);
-    int8_t zq[256];
     for(int r = 0; r < proj_d; r++){
         long qv = lrintf(proj[r] * inv * 127.0f);
         if(qv < -127) qv = -127;
         if(qv > 127) qv = 127;
         zq[r] = (int8_t)qv;
     }
+    *lin_out = lin;
+}
+
+static void eval_v4_finish(int nc, int nm, const int32_t top5[5], int32_t mmax, float lin, float* out3){
+    int used = nc < 5 ? nc : 5;
+    float clean_t5 = 0.0f;
+    if(used > 0){
+        double s5 = 0.0;
+        for(int k = 5 - used; k < 5; k++) s5 += (double)top5[k];
+        clean_t5 = (float)(s5 / ((double)used * 16129.0));
+    }
+    float mal_max = (nm > 0 && mmax != INT32_MIN) ? (float)((double)mmax / 16129.0) : -1.0f;
+    out3[0] = clean_t5;
+    out3[1] = mal_max;
+    out3[2] = lin;
+}
+
+static void eval_v4_one(const uint8_t* sp_ptr, int nnz, int wdim, int is_plugin, float* out3){
+    int proj_d = g_v4_proj;
+    alignas(16) int8_t zq[256];
+    float lin = 0.0f;
+    eval_v4_prep(sp_ptr, nnz, wdim, is_plugin, zq, &lin);
     const int8_t* Zc = is_plugin ? g_v4_zpc : g_v4_zcc;
     const int8_t* Zm = is_plugin ? g_v4_zpm : g_v4_zcm;
     int nc = is_plugin ? g_v4_pcr : rows;
@@ -1468,17 +1605,48 @@ static void eval_v4_one(const uint8_t* sp_ptr, int nnz, int wdim, int is_plugin,
         if(d > mmax) mmax = d;
     }
 #endif
-    int used = nc < 5 ? nc : 5;
-    float clean_t5 = 0.0f;
-    if(used > 0){
-        double s5 = 0.0;
-        for(int k = 5 - used; k < 5; k++) s5 += (double)top5[k];
-        clean_t5 = (float)(s5 / ((double)used * 16129.0));
+    eval_v4_finish(nc, nm, top5, mmax, lin, out3);
+}
+
+#if defined(__aarch64__) && defined(__linux__)
+template<int K>
+static void eval_v4_step(const uint8_t* wire, const uint32_t* offs, const uint16_t* nnzs, int wdim, int is_plugin, int i, float* out){
+    const int8_t* Zc = is_plugin ? g_v4_zpc : g_v4_zcc;
+    const int8_t* Zm = is_plugin ? g_v4_zpm : g_v4_zcm;
+    int nc = is_plugin ? g_v4_pcr : rows;
+    int nm = is_plugin ? g_v4_pmr : mrows;
+    alignas(16) int8_t zq[K * 256];
+    float lins[K];
+    int32_t top5[K][5];
+    int32_t mmax[K];
+    for(int c = 0; c < K; c++){
+        eval_v4_prep(wire + offs[i + c], (int)nnzs[i + c], wdim, is_plugin, zq + (size_t)c * 256u, &lins[c]);
+        for(int k = 0; k < 5; k++) top5[c][k] = INT32_MIN;
+        mmax[c] = INT32_MIN;
     }
-    float mal_max = (nm > 0 && mmax != INT32_MIN) ? (float)((double)mmax / 16129.0) : -1.0f;
-    out3[0] = clean_t5;
-    out3[1] = mal_max;
-    out3[2] = lin;
+    v4_scan_sdot_k<K>(zq, Zc, nc, Zm, nm, top5, mmax);
+    for(int c = 0; c < K; c++){
+        eval_v4_finish(nc, nm, top5[c], mmax[c], lins[c], out + (size_t)(i + c) * 3u);
+    }
+}
+#endif
+
+static void eval_v4_range(const uint8_t* wire, const uint32_t* offs, const uint16_t* nnzs, int wdim, int is_plugin, int s, int e, float* out){
+    if(s >= e) return;
+#if defined(__aarch64__) && defined(__linux__)
+    if(g_v4_proj == 256 && pg_has_sdot()){
+        int i = s;
+        while(i + 16 <= e){ eval_v4_step<16>(wire, offs, nnzs, wdim, is_plugin, i, out); i += 16; }
+        while(i + 8 <= e){ eval_v4_step<8>(wire, offs, nnzs, wdim, is_plugin, i, out); i += 8; }
+        while(i + 4 <= e){ eval_v4_step<4>(wire, offs, nnzs, wdim, is_plugin, i, out); i += 4; }
+        while(i + 2 <= e){ eval_v4_step<2>(wire, offs, nnzs, wdim, is_plugin, i, out); i += 2; }
+        for(; i < e; i++){ eval_v4_one(wire + offs[i], (int)nnzs[i], wdim, is_plugin, out + (size_t)i * 3u); }
+        return;
+    }
+#endif
+    for(int i = s; i < e; i++){
+        eval_v4_one(wire + offs[i], (int)nnzs[i], wdim, is_plugin, out + (size_t)i * 3u);
+    }
 }
 
 typedef struct {
@@ -1486,17 +1654,17 @@ typedef struct {
     const uint32_t* offs;
     const uint16_t* nnzs;
     int wdim;
-    int n_chunks;
-    int start;
-    int end;
+    int s0;
+    int e0;
+    int s1;
+    int e1;
     float* out;
 } V4SliceTask;
 
 static void* v4_worker(void* arg){
     V4SliceTask* tk = (V4SliceTask*)arg;
-    for(int i = tk->start; i < tk->end; i++){
-        eval_v4_one(tk->wire + tk->offs[i], (int)tk->nnzs[i], tk->wdim, i >= tk->n_chunks, tk->out + (size_t)i * 3u);
-    }
+    if(tk->s0 < tk->e0) eval_v4_range(tk->wire, tk->offs, tk->nnzs, tk->wdim, 0, tk->s0, tk->e0, tk->out);
+    if(tk->s1 < tk->e1) eval_v4_range(tk->wire, tk->offs, tk->nnzs, tk->wdim, 1, tk->s1, tk->e1, tk->out);
     return NULL;
 }
 
@@ -1518,26 +1686,29 @@ int pg_eval_v4_sparse(const uint8_t* wire, int wire_len, int n_chunks, float* ou
         nnzs[i] = nnz;
         pos += (uint32_t)bytes_needed;
     }
-    long ncpu = cnt >= 8 ? pg_ncpu() : 1;
-    int nth = ncpu > 4 ? 4 : (int)ncpu;
+    int split = n_chunks < 0 ? 0 : (n_chunks > cnt ? cnt : n_chunks);
+    long ncpu = pg_ncpu();
+    int nth = cnt >= 8 && split > 0 ? 4 : 1;
+    if(nth > (int)ncpu) nth = (int)ncpu;
     if(nth <= 1){
-        for(int i = 0; i < cnt; i++){
-            eval_v4_one(wire + offs[i], (int)nnzs[i], wdim, i >= n_chunks, out_scores + (size_t)i * 3u);
-        }
+        if(split > 0) eval_v4_range(wire, offs, nnzs, wdim, 0, 0, split, out_scores);
+        if(split < cnt) eval_v4_range(wire, offs, nnzs, wdim, 1, split, cnt, out_scores);
         return cnt;
     }
     pthread_t th[4];
     V4SliceTask tk[4];
-    int step = (cnt + nth - 1) / nth;
+    int step = (split + nth - 1) / nth;
     int launched = 0;
     for(int t = 0; t < nth; t++){
-        int s = t * step;
-        int e = s + step;
-        if(e > cnt) e = cnt;
-        if(s >= cnt) break;
+        int s0 = t * step;
+        int e0 = s0 + step;
+        if(e0 > split) e0 = split;
+        if(s0 > split) s0 = split;
         tk[t].wire = wire; tk[t].offs = offs; tk[t].nnzs = nnzs;
-        tk[t].wdim = wdim; tk[t].n_chunks = n_chunks;
-        tk[t].start = s; tk[t].end = e; tk[t].out = out_scores;
+        tk[t].wdim = wdim; tk[t].s0 = s0; tk[t].e0 = e0;
+        tk[t].s1 = (t == nth - 1) ? split : cnt;
+        tk[t].e1 = cnt;
+        tk[t].out = out_scores;
         if(t == nth - 1 || pthread_create(&th[launched], NULL, v4_worker, &tk[t]) != 0){
             v4_worker(&tk[t]);
         }else{
@@ -1550,7 +1721,7 @@ int pg_eval_v4_sparse(const uint8_t* wire, int wire_len, int n_chunks, float* ou
 
 static int hx(char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return-1;}
 static int mark(const unsigned char* p,int n){const char* a[]={"import ","def ","class ","return ","exec(","requests","socket","http"};for(int k=0;k<8;k++){int z=(int)strlen(a[k]);for(int i=0;i+z<=n;i++)if(!memcmp(p+i,a[k],(size_t)z))return 1;}return 0;}
-int pg_xor_deobf(const uint8_t* r,int n,const char* ks,char* o,int cap,int* st){if(st)*st=0;if(!r||n<=0||!o||cap<=0)return 0;if(ks&&*ks){const char* p=ks;while(*p){unsigned char k[1024];int z=0;while(*p&&*p!=';'&&p[1]&&z<1024){int a=hx(p[0]),b=hx(p[1]);if(a<0||b<0)break;k[z++]=(unsigned char)(a*16+b);p+=2;}while(*p&&*p!=';')p++;if(*p==';')p++;if(z){if(n+1>cap)return-1;for(int i=0;i<n;i++)o[i]=(char)(r[i]^k[i%z]);o[n]=0;if(mark((unsigned char*)o,n)){if(st)*st=1;return 2;}}}}return 0;}
+int pg_xor_deobf(const uint8_t* r,int n,const char* ks,char* o,int cap,int* st){if(st)*st=0;if(!r||n<=0||!o||cap<=0)return 0;if(ks&&*ks){const char* p=ks;while(*p){unsigned char k[1024];int z=0;while(*p&&*p!=';'&&p[1]&&z<1024){int a=hx(p[0]),b=hx(p[1]);if(a<0||b<0)break;k[z++]=(unsigned char)(a*16+b);p+=2;}while(*p&&*p!=';')p++;if(*p==';')p++;if(z){if(n+1>cap)return-1;if(z==1){unsigned char kv=k[0];for(int i=0;i<n;i++)o[i]=(char)(r[i]^kv);}else{int j=0;for(int i=0;i<n;i++){o[i]=(char)(r[i]^k[j]);if(++j==z)j=0;}}o[n]=0;if(mark((unsigned char*)o,n)){if(st)*st=1;return 2;}}}}return 0;}
  typedef struct { unsigned char* o; uint64_t cap; uint64_t pos; int over; } W;
 static void wrec(W* w,int tag,const unsigned char* p,uint32_t n){
      uint64_t need=5u+(uint64_t)n;
