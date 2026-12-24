@@ -1,22 +1,41 @@
 import ast
 from .ast_walk import Transform, walk
 
+_MOD_KEYS = ('body', 'orelse', 'finalbody', 'handlers', 'cases')
+
 def _modified(node):
     names = set()
     pending = [node]
+    pop = pending.pop
+    ext = pending.extend
+    add = names.add
+    _Assign = ast.Assign
+    _AugAssign = ast.AugAssign
+    _Name = ast.Name
+    _type = type
+    _list = list
+    _keys = _MOD_KEYS
     while pending:
-        stmt = pending.pop()
-        if isinstance(stmt, (ast.Assign, ast.AugAssign)):
-            for target in stmt.targets if isinstance(stmt, ast.Assign) else (stmt.target,):
-                if isinstance(target, ast.Name):
-                    names.add(target.id)
+        stmt = pop()
+        ts = _type(stmt)
+        if ts is _Assign:
+            for target in stmt.targets:
+                if _type(target) is _Name:
+                    add(target.id)
                 else:
-                    names.update(n.id for n in walk(target) if isinstance(n, ast.Name))
+                    names.update(n.id for n in walk(target) if _type(n) is _Name)
+        elif ts is _AugAssign:
+            target = stmt.target
+            if _type(target) is _Name:
+                add(target.id)
+            else:
+                names.update(n.id for n in walk(target) if _type(n) is _Name)
         else:
-            for key in ('body', 'orelse', 'finalbody', 'handlers', 'cases'):
-                block = getattr(stmt, key, None)
-                if isinstance(block, list):
-                    pending.extend(block)
+            d = stmt.__dict__
+            for key in _keys:
+                block = d.get(key)
+                if _type(block) is _list:
+                    ext(block)
     return names
 
 class ConstProp(Transform):
@@ -96,27 +115,39 @@ class ConstProp(Transform):
         return self.visit_While(node)
 
     def visit_While(self, node):
-        for name in _modified(node):
-            self.scopes[-1].pop(name, None)
+        if self.scopes[-1]:
+            for name in _modified(node):
+                self.scopes[-1].pop(name, None)
         self.generic_visit(node)
         return node
 
     def visit_If(self, node):
         node.test = self.visit(node.test)
-        modified = _modified(node)
-        for var in modified:
-            self.scopes[-1].pop(var, None)
-        node.body = [self.visit(s) for s in node.body]
-        node.orelse = [self.visit(s) for s in node.orelse]
-        for var in modified:
-            self.scopes[-1].pop(var, None)
+        top = self.scopes[-1]
+        if top:
+            modified = _modified(node)
+            for var in modified:
+                top.pop(var, None)
+            node.body = [self.visit(s) for s in node.body]
+            node.orelse = [self.visit(s) for s in node.orelse]
+            for var in modified:
+                top.pop(var, None)
+        else:
+            node.body = [self.visit(s) for s in node.body]
+            top.clear()
+            node.orelse = [self.visit(s) for s in node.orelse]
+            top.clear()
         return node
 
     def visit_Name(self, node):
-        if isinstance(node.ctx, ast.Load):
-            for scope in reversed(self.scopes):
-                if node.id in scope:
-                    val = scope[node.id]
+        sc = self.scopes
+        if len(sc) == 1 and not sc[0]:
+            return node
+        if type(node.ctx) is ast.Load:
+            nid = node.id
+            for scope in reversed(sc):
+                if nid in scope:
+                    val = scope[nid]
                     if val is not None:
                         self.changed = True
                         return ast.Constant(value=val.value)

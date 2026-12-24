@@ -553,6 +553,176 @@ _AST_ENGINE_INFO = {
 def get_ast_engine_info():
     return dict(_AST_ENGINE_INFO)
 
+_SKIP_CTX = (ast.Load, ast.Store, ast.Del)
+_AST_CLS = ast.AST
+_CONST_CLS = ast.Constant
+_NAME_CLS = ast.Name
+_LOAD_CLS = ast.Load
+_STORE_CLS = ast.Store
+_DEL_CLS = ast.Del
+
+def cy_walk(node):
+    pending = [node]
+    out = []
+    while pending:
+        cur = pending.pop()
+        out.append(cur)
+        d = cur.__dict__
+        for key in cur._fields:
+            val = d.get(key)
+            if val is None:
+                continue
+            tv = type(val)
+            if tv is list:
+                for ch in val:
+                    tc = type(ch)
+                    if tc is _LOAD_CLS or tc is _STORE_CLS or tc is _DEL_CLS:
+                        continue
+                    if isinstance(ch, _AST_CLS):
+                        pending.append(ch)
+            elif tv is _LOAD_CLS or tv is _STORE_CLS or tv is _DEL_CLS:
+                continue
+            elif isinstance(val, _AST_CLS):
+                pending.append(val)
+    return out
+
+def cy_iter_children(node):
+    out = []
+    d = node.__dict__
+    for key in node._fields:
+        val = d.get(key)
+        if val is None:
+            continue
+        tv = type(val)
+        if tv is list:
+            for ch in val:
+                tc = type(ch)
+                if tc is _LOAD_CLS or tc is _STORE_CLS or tc is _DEL_CLS:
+                    continue
+                if isinstance(ch, _AST_CLS):
+                    out.append(ch)
+        elif tv is _LOAD_CLS or tv is _STORE_CLS or tv is _DEL_CLS:
+            continue
+        elif isinstance(val, _AST_CLS):
+            out.append(val)
+    return out
+
+def cy_transform_visit(self, node, handlers, skip_c, skip_n, gv_fn):
+    self_cls = type(self)
+    d = node.__dict__
+    for key in node._fields:
+        value = d.get(key)
+        if value is None:
+            continue
+        tv = type(value)
+        if tv is list:
+            if not value:
+                continue
+            items = None
+            for i in range(len(value)):
+                child = value[i]
+                tc = type(child)
+                if tc is _LOAD_CLS or tc is _STORE_CLS or tc is _DEL_CLS or (skip_c and tc is _CONST_CLS) or (skip_n and tc is _NAME_CLS):
+                    new = child
+                elif isinstance(child, _AST_CLS):
+                    h = handlers.get(tc)
+                    if h is None:
+                        h = getattr(self_cls, 'visit_' + tc.__name__, gv_fn)
+                        handlers[tc] = h
+                    if h is gv_fn:
+                        new = cy_transform_visit(self, child, handlers, skip_c, skip_n, gv_fn)
+                    else:
+                        new = h(self, child)
+                else:
+                    new = child
+                if items is None:
+                    if new is child:
+                        continue
+                    items = value[:i]
+                if type(new) is list:
+                    items.extend(new)
+                elif new is not None or child is None:
+                    items.append(new)
+            if items is not None:
+                value[:] = items
+        elif tv is _LOAD_CLS or tv is _STORE_CLS or tv is _DEL_CLS or (skip_c and tv is _CONST_CLS) or (skip_n and tv is _NAME_CLS):
+            continue
+        elif isinstance(value, _AST_CLS):
+            h = handlers.get(tv)
+            if h is None:
+                h = getattr(self_cls, 'visit_' + tv.__name__, gv_fn)
+                handlers[tv] = h
+            if h is gv_fn:
+                new = cy_transform_visit(self, value, handlers, skip_c, skip_n, gv_fn)
+            else:
+                new = h(self, value)
+            if new is None:
+                delattr(node, key)
+            elif new is not value:
+                setattr(node, key, new)
+    return node
+
+def cy_copy_visit(self, node, handlers, gv_fn):
+    changes = None
+    self_cls = type(self)
+    d = node.__dict__
+    for key in node._fields:
+        value = d.get(key)
+        if value is None:
+            continue
+        tv = type(value)
+        if tv is list:
+            if not value:
+                continue
+            items = None
+            for i in range(len(value)):
+                child = value[i]
+                tc = type(child)
+                if tc is _LOAD_CLS or tc is _STORE_CLS or tc is _DEL_CLS or tc is _CONST_CLS:
+                    new = child
+                elif isinstance(child, _AST_CLS):
+                    h = handlers.get(tc)
+                    if h is None:
+                        h = getattr(self_cls, 'visit_' + tc.__name__, gv_fn)
+                        handlers[tc] = h
+                    if h is gv_fn:
+                        new = cy_copy_visit(self, child, handlers, gv_fn)
+                    else:
+                        new = h(self, child)
+                else:
+                    new = child
+                if items is None and new is not child:
+                    items = value[:i]
+                if items is not None and (new is not None or child is None):
+                    items.append(new)
+            if items is not None:
+                if changes is None:
+                    changes = {}
+                changes[key] = items
+        elif tv is _LOAD_CLS or tv is _STORE_CLS or tv is _DEL_CLS or tv is _CONST_CLS:
+            continue
+        elif isinstance(value, _AST_CLS):
+            h = handlers.get(tv)
+            if h is None:
+                h = getattr(self_cls, 'visit_' + tv.__name__, gv_fn)
+                handlers[tv] = h
+            if h is gv_fn:
+                new = cy_copy_visit(self, value, handlers, gv_fn)
+            else:
+                new = h(self, value)
+            if new is not value:
+                if changes is None:
+                    changes = {}
+                changes[key] = new
+    if changes is None:
+        return node
+    cls = type(node)
+    result = cls.__new__(cls)
+    result.__dict__.update(node.__dict__)
+    for key, new in changes.items():
+        setattr(result, key, new)
+    return result
+
 def _load_native_ast_eval():
     try:
         import os, sys, hashlib, tempfile, importlib.util
@@ -630,6 +800,14 @@ def _load_native_ast_eval():
                     g = globals()
                     g['ASTEval'] = mod.ASTEval
                     g['MockInstance'] = mod.MockInstance
+                    if hasattr(mod, 'cy_walk'):
+                        g['cy_walk'] = mod.cy_walk
+                    if hasattr(mod, 'cy_iter_children'):
+                        g['cy_iter_children'] = mod.cy_iter_children
+                    if hasattr(mod, 'cy_transform_visit'):
+                        g['cy_transform_visit'] = mod.cy_transform_visit
+                    if hasattr(mod, 'cy_copy_visit'):
+                        g['cy_copy_visit'] = mod.cy_copy_visit
                     _AST_ENGINE_INFO['backend'] = 'cython'
                     _AST_ENGINE_INFO['name'] = 'Argus AST'
                     _AST_ENGINE_INFO['native_loaded'] = True

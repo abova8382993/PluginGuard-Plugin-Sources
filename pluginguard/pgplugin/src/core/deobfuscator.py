@@ -92,7 +92,7 @@ def _unpack_recursive_payloads(self, code_str: str, max_layers: int=64, tree=Non
         self._deobf_bins = []
     for layer in range(max_layers):
         try:
-            if layer or tree is None:
+            if tree is None:
                 tree = ast.parse(current)
         except Exception:
             break
@@ -194,9 +194,14 @@ def _unpack_recursive_payloads(self, code_str: str, max_layers: int=64, tree=Non
                         break
         if best_unpacked:
             best_resolved = self._resolve_string_decoders(best_unpacked)
+            b_tree = getattr(self, '_last_dec_tree', None)
+            b_unp = bool(getattr(self, '_last_dec_unparsed', False))
+            if hasattr(self, '_unpacked_dec_meta') and isinstance(self._unpacked_dec_meta, dict):
+                self._unpacked_dec_meta[best_resolved] = (int(getattr(self, '_last_dec_entropy_drops', 0)), int(getattr(self, '_last_dec_crypto_folds', 0)), bool(getattr(self, '_last_dec_converged', False)), b_tree, b_unp)
             st = layer + 1 + (1 if best_resolved != best_unpacked else 0)
             layers.append((f'unpacked_layer_{layer + 1}', best_resolved, st))
             current = best_unpacked
+            tree = b_tree if (not b_unp and b_tree is not None) else None
         else:
             break
     return layers
@@ -212,16 +217,81 @@ def _ascii_entropy(val) -> float:
         freq[c] = freq.get(c, 0) + 1
     return sum((-(cnt / n) * math.log2(cnt / n) for cnt in freq.values()))
 
+_CRYPTO_CALLS = frozenset(('chr', 'ord'))
+_CRYPTO_ATTRS = frozenset(('b64decode', 'fromhex', 'decompress'))
+
 def _has_crypto_body(fn_body) -> bool:
+    _BitXor = ast.BitXor
+    _Call = ast.Call
+    _Name = ast.Name
+    _Attr = ast.Attribute
+    _type = type
+    _cc = _CRYPTO_CALLS
+    _ca = _CRYPTO_ATTRS
     for st in fn_body:
         for n in walk(st):
-            if isinstance(n, ast.BitXor) or (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and (n.func.id in ('chr', 'ord'))) or (isinstance(n, ast.Attribute) and (n.attr in ('b64decode', 'fromhex', 'decompress'))):
+            tn = _type(n)
+            if tn is _BitXor:
+                return True
+            if tn is _Call and _type(n.func) is _Name and n.func.id in _cc:
+                return True
+            if tn is _Attr and n.attr in _ca:
                 return True
     return False
+
+def _fn_deps(fn_body, fn_args):
+    args_set = set(fn_args)
+    deps = set()
+    _Name = ast.Name
+    _Load = ast.Load
+    _type = type
+    for st in fn_body:
+        for n in walk(st):
+            if _type(n) is _Name and _type(n.ctx) is _Load and n.id not in args_set:
+                deps.add(n.id)
+    return tuple(sorted(deps))
+
+def _val_key(v):
+    tv = type(v)
+    if v is None or tv is str or tv is bytes or tv is int or tv is float or tv is bool:
+        return (tv, v)
+    if tv is list and len(v) <= 64:
+        out = []
+        for x in v:
+            tx = type(x)
+            if x is None or tx is str or tx is bytes or tx is int or tx is float or tx is bool:
+                out.append((tx, x))
+            else:
+                return None
+        return (tv, tuple(out))
+    return None
+
+def _deps_key(deps, env, dirty_fns, mod_dirty):
+    if mod_dirty:
+        return None
+    parts = []
+    for k in deps:
+        if k in dirty_fns:
+            return None
+        if k not in env:
+            parts.append((k, None))
+            continue
+        v = env[k]
+        vk = _val_key(v)
+        if vk is not None:
+            parts.append((k, vk))
+        elif type(v) is tuple and v and v[0] in ('custom_func', 'custom_class'):
+            parts.append((k, ('fn', id(v[2]) if len(v) > 2 else id(v))))
+        else:
+            return None
+    return tuple(parts)
 
 def _resolve_string_decoders(self, p_code: str) -> str:
     self._last_dec_entropy_drops = 0
     self._last_dec_crypto_folds = 0
+    self._last_dec_converged = False
+    self._last_dec_tree = None
+    self._last_dec_unparsed = False
     current = p_code
     try:
         p_tree = ast.parse(current)
@@ -233,6 +303,12 @@ def _resolve_string_decoders(self, p_code: str) -> str:
     exhausted_calls = set()
     cached_env = None
     env_exhausted = False
+    crypto_cache = {}
+    sub_env_cache = {}
+    dirty_fns = set()
+    mod_dirty = False
+    changed_any = False
+    converged = False
     for _pass in range(3):
         if cached_env is not None and env_exhausted:
             env = cached_env
@@ -247,12 +323,21 @@ def _resolve_string_decoders(self, p_code: str) -> str:
                 env_exhausted = True
                 cached_env = env
         sub_envs = {}
+        new_dirty_fns = set()
+        new_mod_dirty = False
         for fn_name, fn_obj in env.items():
             if fn_name in exhausted_fns:
                 continue
             if isinstance(fn_obj, tuple) and fn_obj[0] == 'custom_func':
                 _, fn_args, fn_body = fn_obj
                 if len(fn_args) <= 2:
+                    cached_entry = sub_env_cache.get(fn_name)
+                    if cached_entry is not None and fn_name not in dirty_fns:
+                        c_env, c_deps, c_key = cached_entry
+                        cur_key = _deps_key(c_deps, env, dirty_fns, mod_dirty)
+                        if cur_key is not None and cur_key == c_key:
+                            sub_envs[fn_name] = c_env
+                            continue
                     try:
                         inner_env = dict(env)
                         for a in fn_args:
@@ -263,6 +348,12 @@ def _resolve_string_decoders(self, p_code: str) -> str:
                         if ev_fn.ops_count > ev_fn.max_ops:
                             exhausted_fns.add(fn_name)
                         sub_envs[fn_name] = inner_env
+                        deps = _fn_deps(fn_body, fn_args)
+                        cur_key = _deps_key(deps, env, dirty_fns, False)
+                        if cur_key is not None and fn_name not in exhausted_fns:
+                            sub_env_cache[fn_name] = (inner_env, deps, cur_key)
+                        else:
+                            sub_env_cache.pop(fn_name, None)
                     except Exception:
                         pass
         candidate_decoders = {}
@@ -275,7 +366,17 @@ def _resolve_string_decoders(self, p_code: str) -> str:
                     inst = MockInstance(cls_methods, cls_env, env)
                     for m_name, m_func in cls_methods.items():
                         candidate_decoders[m_name] = (inst, m_func)
-        crypto_decoders = {n for n, (_, fn_t) in candidate_decoders.items() if isinstance(fn_t, tuple) and len(fn_t) >= 3 and _has_crypto_body(fn_t[2])}
+        crypto_decoders = set()
+        for n, (_, fn_t) in candidate_decoders.items():
+            if isinstance(fn_t, tuple) and len(fn_t) >= 3:
+                fb = fn_t[2]
+                bid = id(fb)
+                hit = crypto_cache.get(bid)
+                if hit is None:
+                    hit = _has_crypto_body(fb)
+                    crypto_cache[bid] = hit
+                if hit:
+                    crypto_decoders.add(n)
         const_aliases = {}
         for k, v in env.items():
             if isinstance(v, (str, bytes, int, float, bool)):
@@ -291,6 +392,13 @@ def _resolve_string_decoders(self, p_code: str) -> str:
             def __init__(self):
                 super().__init__()
                 self.curr_fn = None
+
+            def _mark_dirty(self):
+                if self.curr_fn is not None:
+                    new_dirty_fns.add(self.curr_fn)
+                else:
+                    nonlocal new_mod_dirty
+                    new_mod_dirty = True
 
             def visit_FunctionDef(self, node):
                 prev_fn = self.curr_fn
@@ -309,18 +417,21 @@ def _resolve_string_decoders(self, p_code: str) -> str:
                         if isinstance(val, (str, int, float, bool)):
                             if not (isinstance(node.value, ast.Constant) and node.value.value == val):
                                 replaced[0] += 1
+                                self._mark_dirty()
                                 node.value = ast.Constant(value=val)
                         elif isinstance(val, bytes):
                             try:
                                 s_val = val.decode('utf-8')
                                 if not (isinstance(node.value, ast.Constant) and node.value.value == s_val):
                                     replaced[0] += 1
+                                    self._mark_dirty()
                                     node.value = ast.Constant(value=s_val)
                             except Exception:
                                 pass
                         elif isinstance(val, list) and len(val) <= 10 and all((isinstance(x, str) for x in val)):
                             if not isinstance(node.value, ast.List):
                                 replaced[0] += 1
+                                self._mark_dirty()
                                 node.value = ast.List(elts=[ast.Constant(value=x) for x in val], ctx=ast.Load())
                 return node
 
@@ -370,14 +481,17 @@ def _resolve_string_decoders(self, p_code: str) -> str:
                                             drop_hits[0] += 1
                                 if isinstance(res, str):
                                     replaced[0] += 1
+                                    self._mark_dirty()
                                     return ast.Constant(value=res)
                                 elif isinstance(res, bytes):
                                     try:
                                         s_res = res.decode('utf-8')
                                         replaced[0] += 1
+                                        self._mark_dirty()
                                         return ast.Constant(value=s_res)
                                     except Exception:
                                         replaced[0] += 1
+                                        self._mark_dirty()
                                         return ast.Constant(value=res)
                     except Exception:
                         pass
@@ -388,12 +502,15 @@ def _resolve_string_decoders(self, p_code: str) -> str:
                     val = const_aliases[node.id]
                     if isinstance(val, (str, int, float, bool, bytes)):
                         replaced[0] += 1
+                        self._mark_dirty()
                         return ast.Constant(value=val)
                 return node
         transformer = DecTrans()
         clean_p_tree = transformer.visit(p_tree)
         if replaced[0] > 0:
-            ast.fix_missing_locations(clean_p_tree)
+            changed_any = True
+            dirty_fns = new_dirty_fns
+            mod_dirty = new_mod_dirty
             folder = ASTFold()
             cprop = ConstProp()
             for _ in range(3):
@@ -407,16 +524,25 @@ def _resolve_string_decoders(self, p_code: str) -> str:
             dec_crypto_folds += folder.xor_folds + folder.crypto_lc_folds
             p_tree = clean_p_tree
         else:
+            converged = not (env_exhausted or exhausted_fns or exhausted_calls)
             break
     self._last_dec_entropy_drops = dec_entropy_drops
     self._last_dec_crypto_folds = dec_crypto_folds
+    self._last_dec_converged = converged
+    self._last_dec_tree = p_tree
+    if not changed_any:
+        return current
     try:
-        return ast.unparse(p_tree)
+        out_src = ast.unparse(p_tree)
+        self._last_dec_unparsed = True
+        return out_src
     except Exception:
         return current
 
 def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=None) -> List[Tuple[str, str]]:
     self._deobf_bins = []
+    self._unpacked_dec_meta = {}
+    self._last_payload_dec_meta = {}
     extracted = []
     if not code_str:
         return extracted
@@ -621,17 +747,36 @@ def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=
         stages = item[2] if len(item) > 2 else 1
         if '\x00' in payload:
             continue
-        resolved = self._resolve_string_decoders(payload)
+        rec_meta = self._unpacked_dec_meta.get(payload)
+        d_tree = None
+        d_unp = False
+        if rec_meta is not None and rec_meta[2]:
+            resolved = payload
+            d_drops, d_cfolds, d_conv, d_tree, d_unp = rec_meta
+        else:
+            resolved = self._resolve_string_decoders(payload)
+            d_drops = int(getattr(self, '_last_dec_entropy_drops', 0))
+            d_cfolds = int(getattr(self, '_last_dec_crypto_folds', 0))
+            d_conv = bool(getattr(self, '_last_dec_converged', False))
+            d_tree = getattr(self, '_last_dec_tree', None)
+            d_unp = bool(getattr(self, '_last_dec_unparsed', False))
+            if rec_meta is not None:
+                d_drops = max(d_drops, rec_meta[0])
+                d_cfolds = max(d_cfolds, rec_meta[1])
         if resolved != payload:
             stages += 1
         p_strip = resolved.strip()
         if p_strip and '\x00' not in p_strip and (p_strip not in seen):
             try:
-                p_tree = ast.parse(p_strip)
-                pretty = ast.unparse(p_tree)
+                if d_unp and d_tree is not None:
+                    pretty = p_strip
+                else:
+                    p_tree = d_tree if d_tree is not None else ast.parse(p_strip)
+                    pretty = ast.unparse(p_tree)
                 if pretty not in seen:
                     seen.add(pretty)
                     unique.append((title, pretty))
+                    self._last_payload_dec_meta[pretty] = (d_drops, d_cfolds, d_conv)
                     if stages > max_stages:
                         max_stages = stages
             except Exception:

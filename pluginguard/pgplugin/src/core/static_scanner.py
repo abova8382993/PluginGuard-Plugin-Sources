@@ -342,7 +342,7 @@ class _CapCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def scan_plugin_code(self, code_str: str, depth: int=0) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     t_start = time.perf_counter()
     timing = {}
     t_prev = [t_start]
@@ -401,13 +401,21 @@ def scan_plugin_code(self, code_str: str, depth: int=0) -> Tuple[List[Dict[str, 
         crypto_lc_folds = 0
         dec_drops = 0
         try:
-            resolved = self._resolve_string_decoders(code_str)
-            dec_drops = int(getattr(self, '_last_dec_entropy_drops', 0))
-            xor_lc_folds += folder.xor_folds + int(getattr(self, '_last_dec_crypto_folds', 0))
-            crypto_lc_folds = folder.crypto_lc_folds
-            if resolved and resolved != code_str:
-                code_str = resolved
-                tree = ast.parse(code_str)
+            if pre_dec is not None and pre_dec[2] and not any_folded:
+                dec_drops = int(pre_dec[0])
+                xor_lc_folds += folder.xor_folds + int(pre_dec[1])
+                crypto_lc_folds = folder.crypto_lc_folds
+            else:
+                resolved = self._resolve_string_decoders(code_str)
+                dec_drops = int(getattr(self, '_last_dec_entropy_drops', 0))
+                xor_lc_folds += folder.xor_folds + int(getattr(self, '_last_dec_crypto_folds', 0))
+                if pre_dec is not None:
+                    dec_drops = max(dec_drops, int(pre_dec[0]))
+                    xor_lc_folds += int(pre_dec[1])
+                crypto_lc_folds = folder.crypto_lc_folds
+                if resolved and resolved != code_str:
+                    code_str = resolved
+                    tree = ast.parse(code_str)
         except Exception:
             xor_lc_folds += folder.xor_folds
             crypto_lc_folds = folder.crypto_lc_folds
@@ -450,9 +458,11 @@ def scan_plugin_code(self, code_str: str, depth: int=0) -> Tuple[List[Dict[str, 
                 dex_bytes, dex_line = self._extract_dex_bytes(tree, code_str)
         _mark('deobf_dex')
         deobf_payloads = self._extract_deobfuscated_payloads(orig_code_str if orig_code_str else code_str)
+        dec_meta_map = dict(getattr(self, '_last_payload_dec_meta', None) or ())
         local_deobf_bins = list(getattr(self, '_deobf_bins', ()) or ())
         if not deobf_payloads and code_str != orig_code_str:
             deobf_payloads = self._extract_deobfuscated_payloads(code_str, tree=tree)
+            dec_meta_map = dict(getattr(self, '_last_payload_dec_meta', None) or ())
             local_deobf_bins.extend(getattr(self, '_deobf_bins', ()) or ())
         _mark('deobf_unpack')
         obf_layers_count = getattr(self, '_last_unpacked_layers_count', len(deobf_payloads) if deobf_payloads else 0)
@@ -463,19 +473,21 @@ def scan_plugin_code(self, code_str: str, depth: int=0) -> Tuple[List[Dict[str, 
             detail_msg = f'Обнаружена и распакована многослойная обфускация ({_plural_code_layers(obf_layers_count)})' if obf_layers_count > 1 else f'Обнаружена и распакована обфускация ({_plural_code_layers(obf_layers_count)})'
             reports.append({'level': 'WARNING', 'line': 0, 'rule': rule_name, 'detail': detail_msg})
             payload_records = []
+            payload_decs = []
             for idx, p_item in enumerate(deobf_payloads, 1):
                 p_title = p_item[0] if isinstance(p_item, (tuple, list)) and len(p_item) > 0 else f'layer_{idx}'
-                p_code = p_item[1] if isinstance(p_item, (tuple, list)) and len(p_item) > 1 else str(p_item)
-                p_code = _beautify_code(p_code)
+                raw_p_code = p_item[1] if isinstance(p_item, (tuple, list)) and len(p_item) > 1 else str(p_item)
+                p_code = _beautify_code(raw_p_code)
                 p_stage = p_item[2] if isinstance(p_item, (tuple, list)) and len(p_item) > 2 else idx
                 payload_records.append({'title': str(p_title), 'code': str(p_code), 'stage': int(p_stage), 'threats': []})
+                payload_decs.append(dec_meta_map.get(raw_p_code) if p_code == raw_p_code else None)
             _mark('deobf_beautify')
             if depth < 2 and deobf_payloads:
                 sub_stats_list = []
-                for p_rec in list(payload_records):
+                for p_rec, p_dec in zip(list(payload_records), payload_decs):
                     l_code = p_rec.get('code', '')
                     if '\x00' not in l_code and len(l_code.strip()) > 20:
-                        sub_reports, sub_stats = self.scan_plugin_code(l_code, depth=depth + 1)
+                        sub_reports, sub_stats = self.scan_plugin_code(l_code, depth=depth + 1, pre_dec=p_dec)
                         sub_stats_list.append(sub_stats)
                         if isinstance(sub_stats.get('timing'), dict):
                             nested_timings.append({'depth': depth + 1, 'total_ms': sub_stats.get('scan_time_ms'), 'status': sub_stats.get('status'), 'chunks': sub_stats.get('scanned_chunks'), 'timing': sub_stats.get('timing')})

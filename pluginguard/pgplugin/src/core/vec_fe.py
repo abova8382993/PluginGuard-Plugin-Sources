@@ -7,7 +7,7 @@ import struct
 import textwrap
 import zlib
 from typing import Dict, List, Optional, Set, Tuple
-from .ast_walk import Transform, walk
+from .ast_walk import Transform, walk, _CY_CHILDREN, _CY_COPY
 
 DIM = 1536
 
@@ -95,9 +95,22 @@ _SUBSTR_LIT = (
 _NET_CLIENT_HINTS = ("requests", "httpx", "aiohttp", "urllib", "urllib3", "http", "http.client", "pool", "pm", "conn", "client", "session", "sess")
 
 
+_TOK_CLS_CACHE: Dict[Tuple[str, bool], Tuple[str, ...]] = {}
+
 def classify_token(tok_low: str, is_literal: bool = False) -> List[str]:
     if not tok_low:
         return []
+    ck = (tok_low, is_literal)
+    cached = _TOK_CLS_CACHE.get(ck)
+    if cached is not None:
+        return list(cached)
+    res = _classify_token_raw(tok_low, is_literal)
+    if len(_TOK_CLS_CACHE) > 8192:
+        _TOK_CLS_CACHE.clear()
+    _TOK_CLS_CACHE[ck] = tuple(res)
+    return res
+
+def _classify_token_raw(tok_low: str, is_literal: bool = False) -> List[str]:
     tags: List[str] = []
     if is_literal:
         if any(k in tok_low for k in _SUBSTR_LIT) or tok_low.endswith(".session") or ".session'" in tok_low or '.session"' in tok_low:
@@ -467,23 +480,75 @@ class DeobfFold(Transform):
         return node
 
 
+_SKIP_CTX_V = (ast.Load, ast.Store, ast.Del)
+
+def _iter_children(node):
+    if _CY_CHILDREN is not None:
+        return _CY_CHILDREN(node)
+    d = node.__dict__
+    _AST = ast.AST
+    _list = list
+    _type = type
+    _inst = isinstance
+    _skip = _SKIP_CTX_V
+    out = []
+    app = out.append
+    for key in node._fields:
+        val = d.get(key)
+        if val is None:
+            continue
+        tv = _type(val)
+        if tv is _list:
+            for c in val:
+                if _type(c) not in _skip and _inst(c, _AST):
+                    app(c)
+        elif tv not in _skip and _inst(val, _AST):
+            app(val)
+    return out
+
 def _scope_written_names(node: ast.AST) -> Set[str]:
     names: Set[str] = set()
     stack = [node]
+    _Name = ast.Name
+    _StoreDel = (ast.Store, ast.Del)
+    _GlobNon = (ast.Global, ast.Nonlocal)
+    _Exc = ast.ExceptHandler
+    _Imp = (ast.Import, ast.ImportFrom)
+    _DefCls = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    _type = type
+    _inst = isinstance
+    _AST = ast.AST
+    _list = list
+    _skip = _SKIP_CTX_V
+    pop = stack.pop
+    app = stack.append
+    add = names.add
     while stack:
-        cur = stack.pop()
-        if isinstance(cur, ast.Name) and isinstance(cur.ctx, (ast.Store, ast.Del)):
-            names.add(cur.id)
-        elif isinstance(cur, (ast.Global, ast.Nonlocal)):
+        cur = pop()
+        tc = _type(cur)
+        if tc is _Name and _type(cur.ctx) in _StoreDel:
+            add(cur.id)
+        elif tc in _GlobNon:
             names.update(cur.names)
-        elif isinstance(cur, ast.ExceptHandler) and cur.name:
-            names.add(cur.name)
-        elif isinstance(cur, (ast.Import, ast.ImportFrom)):
+        elif tc is _Exc and cur.name:
+            add(cur.name)
+        elif tc in _Imp:
             for a in cur.names:
-                names.add(a.asname or a.name.split(".")[0])
-        for ch in ast.iter_child_nodes(cur):
-            if cur is node or not isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                stack.append(ch)
+                add(a.asname or a.name.split(".", 1)[0])
+        d = cur.__dict__
+        is_root = cur is node
+        for key in cur._fields:
+            val = d.get(key)
+            if val is None:
+                continue
+            tv = _type(val)
+            if tv is _list:
+                for ch in val:
+                    tch = _type(ch)
+                    if tch not in _skip and _inst(ch, _AST) and (is_root or tch not in _DefCls):
+                        app(ch)
+            elif tv not in _skip and _inst(val, _AST) and (is_root or tv not in _DefCls):
+                app(val)
     return names
 
 
@@ -687,27 +752,74 @@ class DeadClean(Transform):
         return node
 
 
+def _fast_copy(node):
+    cls = type(node)
+    res = cls.__new__(cls)
+    res.__dict__.update(node.__dict__)
+    return res
+
 class CopyVisitor(ast.NodeVisitor):
+    def __init_subclass__(cls):
+        cls._handlers = {}
+
+    def visit(self, node):
+        cls = type(node)
+        self_cls = type(self)
+        handler = self_cls._handlers.get(cls)
+        if handler is None:
+            handler = getattr(self_cls, 'visit_' + cls.__name__, self_cls.generic_visit)
+            self_cls._handlers[cls] = handler
+        return handler(self, node)
+
     def generic_visit(self, node):
-        changes = {}
-        for key, value in ast.iter_fields(node):
-            if isinstance(value, ast.AST):
-                new = self.visit(value)
-                if new is not value:
-                    changes[key] = new
-            elif isinstance(value, list):
+        if _CY_COPY is not None:
+            self_cls = type(self)
+            return _CY_COPY(self, node, self_cls._handlers, self_cls.generic_visit)
+        changes = None
+        d = node.__dict__
+        _AST = ast.AST
+        _Const = ast.Constant
+        _list = list
+        _type = type
+        _inst = isinstance
+        _skip = _SKIP_CTX_V
+        visit = self.visit
+        for key in node._fields:
+            value = d.get(key)
+            if value is None:
+                continue
+            tv = _type(value)
+            if tv is _list:
+                if not value:
+                    continue
                 items = None
                 for i, child in enumerate(value):
-                    new = self.visit(child) if isinstance(child, ast.AST) else child
+                    tc = _type(child)
+                    if tc in _skip or tc is _Const:
+                        new = child
+                    elif _inst(child, _AST):
+                        new = visit(child)
+                    else:
+                        new = child
                     if items is None and new is not child:
                         items = value[:i]
                     if items is not None and (new is not None or child is None):
                         items.append(new)
                 if items is not None:
+                    if changes is None:
+                        changes = {}
                     changes[key] = items
-        if not changes:
+            elif tv in _skip or tv is _Const:
+                continue
+            elif _inst(value, _AST):
+                new = visit(value)
+                if new is not value:
+                    if changes is None:
+                        changes = {}
+                    changes[key] = new
+        if changes is None:
             return node
-        result = copy.copy(node)
+        result = _fast_copy(node)
         for key, new in changes.items():
             setattr(result, key, new)
         return result
@@ -723,7 +835,7 @@ class _NormLocal(CopyVisitor):
         result = self.generic_visit(node)
         if clear_rhs:
             if result is node:
-                result = copy.copy(node)
+                result = _fast_copy(node)
             result.value = ast.Constant(value="" if isinstance(node.value.value, str) else b"")
         return result
 
@@ -734,7 +846,7 @@ class _NormLocal(CopyVisitor):
 
     def visit_arg(self, node: ast.arg):
         if node.arg not in PRESERVED_NAMES:
-            node = copy.copy(node)
+            node = _fast_copy(node)
             node.arg = "_v_"
         return node
 
@@ -940,7 +1052,7 @@ def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tag
             t.update(call_tags)
             t.update(arg_tags)
             return t
-        for ch in ast.iter_child_nodes(expr):
+        for ch in _iter_children(expr):
             t |= expr_tags(ch)
         return t
 
@@ -981,7 +1093,7 @@ def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tag
         elif isinstance(stmt, ast.Expr):
             caps |= expr_tags(stmt.value)
         else:
-            for ch in ast.iter_child_nodes(stmt):
+            for ch in _iter_children(stmt):
                 if isinstance(ch, ast.stmt):
                     walk_stmt(ch)
                 elif isinstance(ch, ast.expr):
@@ -1141,7 +1253,7 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
             pn = tp.__name__
             if pn in _WL1_TYPES:
                 ch_set = set()
-                for c in ast.iter_child_nodes(parent):
+                for c in _iter_children(parent):
                     ct = type(c).__name__
                     if ct not in _SKIP_CHILD_TYPES:
                         ch_set.add(ct)
@@ -1201,7 +1313,7 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
         pn = tp.__name__
         if pn in _WL1_TYPES:
             ch_set = set()
-            for c in ast.iter_child_nodes(parent):
+            for c in _iter_children(parent):
                 ct = type(c).__name__
                 if ct not in _SKIP_CHILD_TYPES:
                     ch_set.add(ct)
@@ -1256,7 +1368,6 @@ def extract_v4(src: str, limit: int = 64, tree: Optional[ast.AST] = None) -> Tup
             ft = DeadClean().visit(ft)
         else:
             ft = tree
-        ast.fix_missing_locations(ft)
     except Exception:
         ft = tree
 

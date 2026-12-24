@@ -49,24 +49,40 @@ class IntentEngine:
 
     @staticmethod
     def _resolve_fn_name(func_node: ast.AST) -> str:
-        if isinstance(func_node, ast.Name):
+        tn = type(func_node)
+        if tn is ast.Name:
             return func_node.id
-        if isinstance(func_node, ast.Attribute):
-            val_name = IntentEngine._resolve_fn_name(func_node.value)
-            return f"{val_name}.{func_node.attr}" if val_name else func_node.attr
+        if tn is ast.Attribute:
+            parts = [func_node.attr]
+            cur = func_node.value
+            while True:
+                tc = type(cur)
+                if tc is ast.Attribute:
+                    parts.append(cur.attr)
+                    cur = cur.value
+                elif tc is ast.Name:
+                    parts.append(cur.id)
+                    break
+                else:
+                    break
+            parts.reverse()
+            return ".".join(parts)
         return ""
 
     @staticmethod
     def _is_net_sink_call(node: ast.Call) -> Tuple[bool, str]:
-        c_fn = IntentEngine._resolve_fn_name(node.func).lower()
-        fn_a = node.func.attr.lower() if isinstance(node.func, ast.Attribute) else (node.func.id.lower() if isinstance(node.func, ast.Name) else '')
+        f = node.func
+        tf = type(f)
+        fn_a = f.attr.lower() if tf is ast.Attribute else (f.id.lower() if tf is ast.Name else '')
         if fn_a in ('urlopen', 'urlretrieve', 'sendall', 'sendto', 'inmemorydexclassloader'):
             return True, fn_a
         if fn_a in ('senddocument', 'sendmessage'):
+            c_fn = IntentEngine._resolve_fn_name(f).lower()
             if 'bot' in c_fn or 'telegram' in c_fn or 'api' in c_fn:
                 return True, fn_a
         if fn_a in ('post', 'get', 'request'):
-            if any(mod in c_fn for mod in ('requests.', 'urllib.', 'http.', 'httpx.', 'aiohttp.', 'session.')):
+            c_fn = IntentEngine._resolve_fn_name(f).lower()
+            if 'requests.' in c_fn or 'urllib.' in c_fn or 'http.' in c_fn or 'httpx.' in c_fn or 'aiohttp.' in c_fn or 'session.' in c_fn:
                 return True, c_fn
         return False, ''
 
@@ -138,43 +154,109 @@ class IntentEngine:
         mod_src_tags: Set[str] = set()
         mod_sink_tags: Set[str] = set()
 
+        _Name = ast.Name
+        _Attr = ast.Attribute
+        _Const = ast.Constant
+        _Call = ast.Call
+        _type = type
+        _str = str
+        _src_str = cls.SOURCES_STR
+        _src_attr = cls.SOURCES_ATTR
+        _stg_fa = ('urlopen', 'urlretrieve', 'recv', 'recvfrom', 'recv_into', 'rc4', 'decompress', 'b85decode', 'b64decode')
+        _stg_kw = ('urlopen', 'urlretrieve', 'requests.get', 'requests.post', 'urllib.request', 'aiohttp.', 'httpx.', 'rc4', 'decompress')
+
+        def _expr_flags(expr: ast.AST, locals_src: Set[str], locals_stg: Set[str]):
+            s_hit = False
+            g_hit = False
+            for vc in walk(expr):
+                tv = _type(vc)
+                if tv is _Name:
+                    vid = vc.id
+                    if not s_hit and vid in locals_src:
+                        s_hit = True
+                    if not g_hit and vid in locals_stg:
+                        g_hit = True
+                elif tv is _Attr:
+                    if _type(vc.value) is _Name and vc.value.id == 'self':
+                        va = vc.attr
+                        if not s_hit and va in tainted_self_attrs:
+                            s_hit = True
+                        if not g_hit and va in stager_self_attrs:
+                            g_hit = True
+                    if not s_hit:
+                        al = vc.attr.lower()
+                        for s in _src_attr:
+                            if s in al:
+                                mod_src_tags.add(s)
+                                s_hit = True
+                                break
+                elif tv is _Const:
+                    if not s_hit and _type(vc.value) is _str:
+                        vl = vc.value.lower()
+                        for s in _src_str:
+                            if s in vl:
+                                mod_src_tags.add(s)
+                                s_hit = True
+                                break
+                elif tv is _Call:
+                    raw_cn = cls._resolve_fn_name(vc.func)
+                    tail = raw_cn.rsplit('.', 1)[-1]
+                    if not s_hit and (raw_cn in fn_ret_src or tail in fn_ret_src):
+                        s_hit = True
+                    if not g_hit:
+                        cn = raw_cn.lower()
+                        tf = _type(vc.func)
+                        fa = vc.func.attr.lower() if tf is _Attr else (vc.func.id.lower() if tf is _Name else '')
+                        if fa in _stg_fa or any((kw in cn for kw in _stg_kw)) or raw_cn in fn_ret_stager or tail in fn_ret_stager:
+                            g_hit = True
+                if s_hit and g_hit:
+                    return (True, True)
+            return (s_hit, g_hit)
+
         def _expr_has_src(expr: ast.AST, locals_src: Set[str]) -> bool:
             for vc in walk(expr):
-                if isinstance(vc, ast.Name) and vc.id in locals_src:
-                    return True
-                if isinstance(vc, ast.Attribute) and isinstance(vc.value, ast.Name) and vc.value.id == 'self' and vc.attr in tainted_self_attrs:
-                    return True
-                if isinstance(vc, ast.Constant) and isinstance(vc.value, str):
-                    vl = vc.value.lower()
-                    for s in cls.SOURCES_STR:
-                        if s in vl:
-                            mod_src_tags.add(s)
-                            return True
-                if isinstance(vc, ast.Attribute):
+                tv = _type(vc)
+                if tv is _Name:
+                    if vc.id in locals_src:
+                        return True
+                elif tv is _Attr:
+                    if _type(vc.value) is _Name and vc.value.id == 'self' and vc.attr in tainted_self_attrs:
+                        return True
                     al = vc.attr.lower()
-                    for s in cls.SOURCES_ATTR:
+                    for s in _src_attr:
                         if s in al:
                             mod_src_tags.add(s)
                             return True
-                if isinstance(vc, ast.Call):
+                elif tv is _Const:
+                    if _type(vc.value) is _str:
+                        vl = vc.value.lower()
+                        for s in _src_str:
+                            if s in vl:
+                                mod_src_tags.add(s)
+                                return True
+                elif tv is _Call:
                     cn = cls._resolve_fn_name(vc.func)
-                    if cn in fn_ret_src or cn.split('.')[-1] in fn_ret_src:
+                    if cn in fn_ret_src or cn.rsplit('.', 1)[-1] in fn_ret_src:
                         return True
             return False
 
         def _expr_has_stager(expr: ast.AST, locals_stg: Set[str]) -> bool:
             for vc in walk(expr):
-                if isinstance(vc, ast.Name) and vc.id in locals_stg:
-                    return True
-                if isinstance(vc, ast.Attribute) and isinstance(vc.value, ast.Name) and vc.value.id == 'self' and vc.attr in stager_self_attrs:
-                    return True
-                if isinstance(vc, ast.Call):
+                tv = _type(vc)
+                if tv is _Name:
+                    if vc.id in locals_stg:
+                        return True
+                elif tv is _Attr:
+                    if _type(vc.value) is _Name and vc.value.id == 'self' and vc.attr in stager_self_attrs:
+                        return True
+                elif tv is _Call:
                     raw_cn = cls._resolve_fn_name(vc.func)
                     cn = raw_cn.lower()
-                    fa = vc.func.attr.lower() if isinstance(vc.func, ast.Attribute) else (vc.func.id.lower() if isinstance(vc.func, ast.Name) else '')
-                    if fa in ('urlopen', 'urlretrieve', 'recv', 'recvfrom', 'recv_into', 'rc4', 'decompress', 'b85decode', 'b64decode') or any((kw in cn for kw in ('urlopen', 'urlretrieve', 'requests.get', 'requests.post', 'urllib.request', 'aiohttp.', 'httpx.', 'rc4', 'decompress'))):
+                    tf = _type(vc.func)
+                    fa = vc.func.attr.lower() if tf is _Attr else (vc.func.id.lower() if tf is _Name else '')
+                    if fa in _stg_fa or any((kw in cn for kw in _stg_kw)):
                         return True
-                    if raw_cn in fn_ret_stager or raw_cn.split('.')[-1] in fn_ret_stager:
+                    if raw_cn in fn_ret_stager or raw_cn.rsplit('.', 1)[-1] in fn_ret_stager:
                         return True
             return False
 
@@ -185,8 +267,7 @@ class IntentEngine:
                 l_stg: Set[str] = set()
                 for sub in walk(fnode):
                     if isinstance(sub, ast.Assign):
-                        s_hit = _expr_has_src(sub.value, l_src)
-                        g_hit = _expr_has_stager(sub.value, l_stg)
+                        s_hit, g_hit = _expr_flags(sub.value, l_src, l_stg)
                         for tgt in sub.targets:
                             if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == 'self':
                                 if s_hit:
@@ -214,6 +295,11 @@ class IntentEngine:
                                     if isinstance(ch, ast.Name) and ch.id in arg_names:
                                         fn_param_sink.setdefault(fnode.name, set()).add(arg_names.index(ch.id))
 
+        _DefCls = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        _Assign = ast.Assign
+        _stg_fa_ext = ('urlopen', 'urlretrieve', 'recv', 'recvfrom', 'recv_into', 'rc4', 'decompress', 'b85decode', 'b64decode', '_rc4', '_dc', '_b85')
+        _stg_kw_ext = ('urlopen', 'urlretrieve', 'requests.get', 'requests.post', 'requests.request', 'urllib.request', 'aiohttp.', 'httpx.', 'rc4', 'decompress')
+
         def scan_scope(stmts: List[ast.stmt]):
             tainted_data: Set[str] = set()
             stager_vars: Set[str] = set()
@@ -222,85 +308,93 @@ class IntentEngine:
 
             for node in stmts:
                 for sub in walk(node):
-                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    ts = _type(sub)
+                    if ts in _DefCls:
                         continue
-                    if isinstance(sub, ast.Assign):
+                    if ts is _Assign:
+                        sv = sub.value
+                        tsv = _type(sv)
                         for target in sub.targets:
-                            if isinstance(target, ast.Name):
-                                if isinstance(sub.value, ast.Name) and sub.value.id in fn_aliases:
-                                    fn_aliases[target.id] = fn_aliases[sub.value.id]
-                                elif isinstance(sub.value, ast.Call):
-                                    c_name = cls._resolve_fn_name(sub.value.func).lower()
-                                    fn_a = sub.value.func.attr.lower() if isinstance(sub.value.func, ast.Attribute) else (sub.value.func.id.lower() if isinstance(sub.value.func, ast.Name) else '')
+                            if _type(target) is _Name:
+                                if tsv is _Name and sv.id in fn_aliases:
+                                    fn_aliases[target.id] = fn_aliases[sv.id]
+                                elif tsv is _Call:
+                                    c_name = cls._resolve_fn_name(sv.func).lower()
+                                    tf = _type(sv.func)
+                                    fn_a = sv.func.attr.lower() if tf is _Attr else (sv.func.id.lower() if tf is _Name else '')
                                     if fn_a in ('getattr', '_g', 'get') or 'getattr' in c_name:
-                                        if len(sub.value.args) >= 2 and isinstance(sub.value.args[1], ast.Constant) and isinstance(sub.value.args[1].value, str):
-                                            if sub.value.args[1].value in ('exec', 'eval', 'compile'):
-                                                fn_aliases[target.id] = sub.value.args[1].value
+                                        if len(sv.args) >= 2 and _type(sv.args[1]) is _Const and _type(sv.args[1].value) is _str:
+                                            if sv.args[1].value in ('exec', 'eval', 'compile'):
+                                                fn_aliases[target.id] = sv.args[1].value
                         is_data_src = False
                         is_stager = False
-                        for val_child in walk(sub.value):
-                            if isinstance(val_child, ast.Name):
-                                if val_child.id in tainted_data:
+                        for val_child in walk(sv):
+                            tv = _type(val_child)
+                            if tv is _Name:
+                                vid = val_child.id
+                                if vid in tainted_data:
                                     is_data_src = True
                                     break
-                                if val_child.id in stager_vars or val_child.id in dynamic_loaders:
+                                if vid in stager_vars or vid in dynamic_loaders:
                                     is_stager = True
                                     break
-                            elif isinstance(val_child, ast.Attribute) and isinstance(val_child.value, ast.Name) and val_child.value.id == 'self':
-                                if val_child.attr in tainted_self_attrs:
-                                    is_data_src = True
-                                    break
-                                if val_child.attr in stager_self_attrs:
-                                    is_stager = True
-                                    break
-                            elif isinstance(val_child, ast.Call):
+                            elif tv is _Attr:
+                                if _type(val_child.value) is _Name and val_child.value.id == 'self':
+                                    if val_child.attr in tainted_self_attrs:
+                                        is_data_src = True
+                                        break
+                                    if val_child.attr in stager_self_attrs:
+                                        is_stager = True
+                                        break
+                                a_l = val_child.attr.lower()
+                                for s in _src_attr:
+                                    if s in a_l:
+                                        is_data_src = True
+                                        mod_src_tags.add(s)
+                                        break
+                            elif tv is _Call:
                                 raw_cfn = cls._resolve_fn_name(val_child.func)
-                                if raw_cfn in fn_ret_src or raw_cfn.split('.')[-1] in fn_ret_src:
+                                tail = raw_cfn.rsplit('.', 1)[-1]
+                                if raw_cfn in fn_ret_src or tail in fn_ret_src:
                                     is_data_src = True
                                     break
-                                if raw_cfn in fn_ret_stager or raw_cfn.split('.')[-1] in fn_ret_stager:
+                                if raw_cfn in fn_ret_stager or tail in fn_ret_stager:
                                     is_stager = True
                                     break
                                 c_fn = raw_cfn.lower()
-                                fn_a = val_child.func.attr.lower() if isinstance(val_child.func, ast.Attribute) else (val_child.func.id.lower() if isinstance(val_child.func, ast.Name) else '')
+                                tf = _type(val_child.func)
+                                fn_a = val_child.func.attr.lower() if tf is _Attr else (val_child.func.id.lower() if tf is _Name else '')
                                 if 'sys.modules.get' in c_fn or fn_a == 'script_loader' or 'script_loader' in c_fn:
                                     is_stager = True
                                     break
-                                if fn_a in ('urlopen', 'urlretrieve', 'recv', 'recvfrom', 'recv_into', 'rc4', 'decompress', 'b85decode', 'b64decode', '_rc4', '_dc', '_b85'):
+                                if fn_a in _stg_fa_ext:
                                     is_stager = True
                                     break
-                                if any(kw in c_fn for kw in ('urlopen', 'urlretrieve', 'requests.get', 'requests.post', 'requests.request', 'urllib.request', 'aiohttp.', 'httpx.', 'rc4', 'decompress')):
+                                if 'urlopen' in c_fn or 'urlretrieve' in c_fn or 'requests.get' in c_fn or 'requests.post' in c_fn or 'requests.request' in c_fn or 'urllib.request' in c_fn or 'aiohttp.' in c_fn or 'httpx.' in c_fn or 'rc4' in c_fn or 'decompress' in c_fn:
                                     is_stager = True
                                     break
-                                if fn_a in dynamic_loaders or (isinstance(val_child.func, ast.Name) and val_child.func.id in dynamic_loaders):
+                                if fn_a in dynamic_loaders or (tf is _Name and val_child.func.id in dynamic_loaders):
                                     is_stager = True
                                     break
                                 if fn_a in ('get', 'getattr'):
                                     for arg in val_child.args:
-                                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                                        if _type(arg) is _Const and _type(arg.value) is _str:
                                             if 'script_loader' in arg.value or '_registry' in arg.value:
                                                 is_stager = True
                                                 break
-                            elif isinstance(val_child, ast.Constant) and isinstance(val_child.value, str):
+                            elif tv is _Const and _type(val_child.value) is _str:
                                 v_l = val_child.value.lower()
-                                for s in cls.SOURCES_STR:
+                                for s in _src_str:
                                     if s in v_l:
-                                        is_data_src = True
-                                        mod_src_tags.add(s)
-                                        break
-                            elif isinstance(val_child, ast.Attribute):
-                                a_l = val_child.attr.lower()
-                                for s in cls.SOURCES_ATTR:
-                                    if s in a_l:
                                         is_data_src = True
                                         mod_src_tags.add(s)
                                         break
                         if is_data_src:
                             for target in sub.targets:
-                                if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == 'self':
+                                if _type(target) is _Attr and _type(target.value) is _Name and target.value.id == 'self':
                                     tainted_self_attrs.add(target.attr)
                                 for t in walk(target):
-                                    if isinstance(t, ast.Name):
+                                    if _type(t) is _Name:
                                         tainted_data.add(t.id)
                         if is_stager:
                             for target in sub.targets:
