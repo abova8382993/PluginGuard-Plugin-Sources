@@ -69,10 +69,6 @@
       "title": "Installed Apps Enumeration",
       "desc": "Plugin inspects what apps are installed on device."
     },
-    "DEX_AUDIO_HIJACK_SCREAMER": {
-      "title": "Loudspeaker Override (Screamer)",
-      "desc": "Forcibly enables speakerphone and sets maximum volume."
-    },
     "DEX_C2_EXFILTRATION_CHANNEL": {
       "title": "C2 Exfiltration Channel",
       "desc": "DEX code transmits stolen data to external server."
