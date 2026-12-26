@@ -8,9 +8,9 @@ import zlib
 import json
 import unicodedata
 from functools import lru_cache
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 from .ast_fold import ASTFold
-from .ast_walk import walk
+from .ast_walk import walk, FastVisitor
 from .const_prop import ConstProp
 from .sec_kw import SECURITY_KEYWORDS
 from .model_store import ModelStore, DEFAULT_VECTOR_THRESHOLD
@@ -21,6 +21,8 @@ from .taint_flow import IntentEngine
 
 _SAFE_PUBLIC_IPS = {'1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4', '9.9.9.9', '149.154.160.1', '149.154.160.2', '208.67.222.222', '208.67.220.220', '64.233.161.16', '142.250.184.78'}
 NETWORK_SINKS = {'requests', 'urllib', 'aiohttp', 'httpx', 'socket', 'HttpURLConnection', 'HttpsURLConnection', 'OkHttpClient', 'urlopen', 'openConnection', 'openStream', 'getOutputStream', 'DataOutputStream', 'sendall', 'sendto', 'getUpdates', 'answerCallbackQuery'}
+_NET_EXACT = frozenset(n.lower() for n in NETWORK_SINKS)
+_NET_SUBSTR = tuple(n.lower() for n in NETWORK_SINKS if len(n) >= 5)
 DYNAMIC_EXEC_NAMES = {'eval', 'exec', 'compile'}
 SAFE_IMPORTS = {'sys', 'hashlib', 'zlib', 'gzip', 'json', 'math', 'time', 'datetime', 're', 'threading', 'collections', 'itertools', 'functools', 'struct', 'io', 'typing', 'copy', 'random', 'string', 'unicodedata', 'traceback', 'java', 'client_utils', 'android_utils', 'base_plugin', 'hook_utils', 'ui'}
 TG_SQL_STRICT = ('cache4', 'messages_v2', 'from enc_chats', 'from dialogs', 'from user_settings', 'from user_contacts', 'from media_v2', 'from sent_files', 'from download_queue', "name='messages'", 'name="messages"', "name='messages_v2'", 'name="messages_v2"', 'pragma table_info(users)', 'pragma table_info(messages)', 'pragma table_info(chats)', 'pragma table_info(dialogs)', 'pragma table_info(enc_chats)')
@@ -64,7 +66,7 @@ def _can_use_dex() -> bool:
         pass
     return False
 
-def _scan_v4(self, source_code: str, reports: List[Dict[str, Any]], stats: Dict[str, Any]) -> Dict[str, Any]:
+def _scan_v4(self, source_code: str, reports: List[Dict[str, Any]], stats: Dict[str, Any], tree: Optional[ast.AST]=None) -> Dict[str, Any]:
     from . import accel, vec_fe
     vec_path, meta_path = self._resolve_model_paths()
     meta = ModelStore.metadata(vec_path, meta_path) if vec_path and meta_path else None
@@ -77,7 +79,7 @@ def _scan_v4(self, source_code: str, reports: List[Dict[str, Any]], stats: Dict[
     stats['model_version'] = meta['version']
     diag = {'native': 'skipped', 'dex': 'skipped', 'fallback': ''}
     stats['engine_diag'] = diag
-    chunks_meta, ptoks = vec_fe.extract_v4(source_code, limit=64)
+    chunks_meta, ptoks = vec_fe.extract_v4(source_code, limit=64, tree=tree, copy_tree=False)
     if not chunks_meta and not ptoks:
         stats['scanned_chunks'] = 0
         return stats
@@ -271,7 +273,7 @@ def _scan_capability(tree):
     return reports
 
 
-class _CapCollector(ast.NodeVisitor):
+class _CapCollector(FastVisitor):
 
     def __init__(self):
         self.frames = []
@@ -342,7 +344,7 @@ class _CapCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None, pre_tree=None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     t_start = time.perf_counter()
     timing = {}
     t_prev = [t_start]
@@ -376,8 +378,11 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
                     ln_n = code_str.count('\n', 0, m_tok.start()) + 1
                     reports.append({'level': 'CRITICAL', 'line': ln_n, 'rule': 'OBFUSCATED_CODE_STRUCTURE', 'detail': f'Обнаружена подмена встроенного имени через Unicode NFKC ({tok_s} -> {norm_s})'})
                     break
+    tree_aligned = True
     try:
-        tree = ast.parse(code_str)
+        tree = pre_tree if pre_tree is not None else ast.parse(code_str)
+        if pre_tree is not None:
+            tree_aligned = False
         orig_bins = scan_code_bins(orig_code_str, tree, include_assets=True, allow_kpa=True)
         folder = ASTFold()
         cprop = ConstProp()
@@ -392,6 +397,7 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
             else:
                 break
         if any_folded:
+            tree_aligned = False
             ast.fix_missing_locations(tree)
             try:
                 code_str = ast.unparse(tree)
@@ -406,7 +412,7 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
                 xor_lc_folds += folder.xor_folds + int(pre_dec[1])
                 crypto_lc_folds = folder.crypto_lc_folds
             else:
-                resolved = self._resolve_string_decoders(code_str)
+                resolved = self._resolve_string_decoders(code_str, tree=tree)
                 dec_drops = int(getattr(self, '_last_dec_entropy_drops', 0))
                 xor_lc_folds += folder.xor_folds + int(getattr(self, '_last_dec_crypto_folds', 0))
                 if pre_dec is not None:
@@ -415,7 +421,9 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
                 crypto_lc_folds = folder.crypto_lc_folds
                 if resolved and resolved != code_str:
                     code_str = resolved
-                    tree = ast.parse(code_str)
+                    tree_aligned = False
+                    dec_tree = getattr(self, '_last_dec_tree', None)
+                    tree = dec_tree if dec_tree is not None else ast.parse(code_str)
         except Exception:
             xor_lc_folds += folder.xor_folds
             crypto_lc_folds = folder.crypto_lc_folds
@@ -440,7 +448,10 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
     else:
         folded_bins = orig_bins
         obf_asset_keys = orig_bins['asset_node_keys'] if orig_bins else set()
-    obf_entropy, obf_verdict, obf_score, high_ent_literals = self._analyze_obfuscation(code_str, tree, asset_node_keys=obf_asset_keys)
+    try:
+        obf_entropy, obf_verdict, obf_score, high_ent_literals = self._analyze_obfuscation(code_str, tree, asset_node_keys=obf_asset_keys, tree_aligned=tree_aligned)
+    except TypeError:
+        obf_entropy, obf_verdict, obf_score, high_ent_literals = self._analyze_obfuscation(code_str, tree, asset_node_keys=obf_asset_keys)
     if obf_verdict == 'HIGH' and obf_score >= 50.0:
         reports.append({'level': 'WARNING', 'line': 0, 'rule': 'OBFUSCATED_CODE_STRUCTURE', 'detail': 'Обнаружена обфускация кода (манглинг переменных, динамические декодеры или зашифрованный payload)'})
     if high_ent_literals > 0:
@@ -452,17 +463,30 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
             dex_bytes, dex_line, _ = orig_bins['dex'][0]
         elif folded_bins and folded_bins['dex']:
             dex_bytes, dex_line, _ = folded_bins['dex'][0]
+        elif orig_bins is not None:
+            for s_kind, s_bytes, s_line in orig_bins.get('spoof', ()):
+                if s_kind == 'dex':
+                    dex_bytes, dex_line = (s_bytes, s_line)
+                    break
+            if not dex_bytes and folded_bins is not None and folded_bins is not orig_bins:
+                for s_kind, s_bytes, s_line in folded_bins.get('spoof', ()):
+                    if s_kind == 'dex':
+                        dex_bytes, dex_line = (s_bytes, s_line)
+                        break
         else:
             dex_bytes, dex_line = self._extract_dex_bytes(tree, orig_code_str if orig_code_str else code_str)
             if not dex_bytes and code_str != orig_code_str:
                 dex_bytes, dex_line = self._extract_dex_bytes(tree, code_str)
         _mark('deobf_dex')
-        deobf_payloads = self._extract_deobfuscated_payloads(orig_code_str if orig_code_str else code_str)
+        orig_tree = tree if code_str == orig_code_str and not any_folded else None
+        deobf_payloads = self._extract_deobfuscated_payloads(orig_code_str if orig_code_str else code_str, tree=orig_tree)
         dec_meta_map = dict(getattr(self, '_last_payload_dec_meta', None) or ())
+        dec_tree_map = dict(getattr(self, '_last_payload_trees', None) or ())
         local_deobf_bins = list(getattr(self, '_deobf_bins', ()) or ())
         if not deobf_payloads and code_str != orig_code_str:
             deobf_payloads = self._extract_deobfuscated_payloads(code_str, tree=tree)
             dec_meta_map = dict(getattr(self, '_last_payload_dec_meta', None) or ())
+            dec_tree_map = dict(getattr(self, '_last_payload_trees', None) or ())
             local_deobf_bins.extend(getattr(self, '_deobf_bins', ()) or ())
         _mark('deobf_unpack')
         obf_layers_count = getattr(self, '_last_unpacked_layers_count', len(deobf_payloads) if deobf_payloads else 0)
@@ -474,6 +498,7 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
             reports.append({'level': 'WARNING', 'line': 0, 'rule': rule_name, 'detail': detail_msg})
             payload_records = []
             payload_decs = []
+            payload_trees = []
             for idx, p_item in enumerate(deobf_payloads, 1):
                 p_title = p_item[0] if isinstance(p_item, (tuple, list)) and len(p_item) > 0 else f'layer_{idx}'
                 raw_p_code = p_item[1] if isinstance(p_item, (tuple, list)) and len(p_item) > 1 else str(p_item)
@@ -481,13 +506,14 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
                 p_stage = p_item[2] if isinstance(p_item, (tuple, list)) and len(p_item) > 2 else idx
                 payload_records.append({'title': str(p_title), 'code': str(p_code), 'stage': int(p_stage), 'threats': []})
                 payload_decs.append(dec_meta_map.get(raw_p_code) if p_code == raw_p_code else None)
+                payload_trees.append(dec_tree_map.get(raw_p_code) if p_code == raw_p_code else None)
             _mark('deobf_beautify')
             if depth < 2 and deobf_payloads:
                 sub_stats_list = []
-                for p_rec, p_dec in zip(list(payload_records), payload_decs):
+                for p_rec, p_dec, p_tr in zip(list(payload_records), payload_decs, payload_trees):
                     l_code = p_rec.get('code', '')
                     if '\x00' not in l_code and len(l_code.strip()) > 20:
-                        sub_reports, sub_stats = self.scan_plugin_code(l_code, depth=depth + 1, pre_dec=p_dec)
+                        sub_reports, sub_stats = self.scan_plugin_code(l_code, depth=depth + 1, pre_dec=p_dec, pre_tree=p_tr)
                         sub_stats_list.append(sub_stats)
                         if isinstance(sub_stats.get('timing'), dict):
                             nested_timings.append({'depth': depth + 1, 'total_ms': sub_stats.get('scan_time_ms'), 'status': sub_stats.get('status'), 'chunks': sub_stats.get('scanned_chunks'), 'timing': sub_stats.get('timing')})
@@ -537,7 +563,7 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
     stats = {'scanned_chunks': 0, 'status': 'NOT_LOADED', 'threshold': self.DEFAULT_VECTOR_THRESHOLD, 'max_similarity': 0.0, 'min_similarity': 0.0, 'avg_similarity': 0.0, 'vectors_count': 0, 'threshold_diff': '+0.0000', 'entropy': obf_entropy, 'entropy_verdict': obf_verdict, 'obfuscation_layers': obf_layers_count, 'scan_time_ms': 0.0, 'asset_lines': sorted(orig_bins['asset_lines']) if orig_bins else [], 'asset_spans': orig_bins['asset_spans'] if orig_bins else [], 'intent': intent_meta}
     plugin_ref = self
 
-    class CombinedASTVisitor(ast.NodeVisitor):
+    class CombinedASTVisitor(FastVisitor):
 
         def __init__(self):
             self.scope_stack = [set()]
@@ -573,14 +599,21 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
             self.tainted_exfil_fns = set()
             self.msg_exfil_hits = []
             functions = []
+            code_lines = code_str.splitlines()
+            n_code_lines = len(code_lines)
             for n_it in walk(tree):
                 if isinstance(n_it, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     functions.append(n_it)
                     f_low = ''
-                    try:
-                        f_low = ast.unparse(n_it).lower()
-                    except Exception:
-                        pass
+                    ln_s = getattr(n_it, 'lineno', None)
+                    ln_e = getattr(n_it, 'end_lineno', None)
+                    if tree_aligned and ln_s and ln_e and 1 <= ln_s <= ln_e <= n_code_lines:
+                        f_low = '\n'.join(code_lines[ln_s - 1:ln_e]).lower()
+                    else:
+                        try:
+                            f_low = ast.unparse(n_it).lower()
+                        except Exception:
+                            pass
                     if any((k in f_low for k in ('cache4', 'getdatabasepath', '/databases/'))) or (('getfilesdir' in f_low or 'listdir' in f_low) and '.db' in f_low and ('cache' in f_low or 'sqlite_master' in f_low)):
                         self.tainted_db_fns.add(n_it.name)
                         self.has_db_scan = True
@@ -1086,10 +1119,16 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
                 self.reports.append({'level': 'CRITICAL', 'line': getattr(node, 'lineno', 0), 'rule': 'FORCE_MAX_VOLUME_AUDIO_EXPLOIT', 'detail': 'Обход настроек громкости через принудительный канал STREAM_ALARM'})
             is_net_sink = False
             excluded_methods = ('loaddatawithbaseurl', 'loaddata', 'loadurl', 'setonclicklistener', 'addview')
+            sinks_ref = plugin_ref.NETWORK_SINKS
+            use_fast_sinks = sinks_ref is NETWORK_SINKS
             for fn_str in func_names:
                 fn = fn_str.lower()
                 if fn not in excluded_methods:
-                    if any((n.lower() == fn or (len(n) >= 5 and n.lower() in fn) for n in plugin_ref.NETWORK_SINKS)):
+                    if use_fast_sinks:
+                        if fn in _NET_EXACT or any((sub in fn for sub in _NET_SUBSTR)):
+                            is_net_sink = True
+                            break
+                    elif any((n.lower() == fn or (len(n) >= 5 and n.lower() in fn) for n in sinks_ref)):
                         is_net_sink = True
                         break
             if is_net_sink:
@@ -1469,7 +1508,7 @@ def scan_plugin_code(self, code_str: str, depth: int=0, pre_dec=None) -> Tuple[L
     _mark('dex_so')
     vec_src = code_str if code_str else orig_code_str
     if vec_src:
-        stats = self._scan_v4(vec_src, reports, stats)
+        stats = self._scan_v4(vec_src, reports, stats, tree=tree if vec_src is code_str else None)
     _mark('ml')
     if depth == 0 and deobf_payloads and ('sub_stats_list' in locals()) and sub_stats_list:
         for s_st in sub_stats_list:

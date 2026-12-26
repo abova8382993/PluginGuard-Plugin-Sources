@@ -723,6 +723,41 @@ def cy_copy_visit(self, node, handlers, gv_fn):
         setattr(result, key, new)
     return result
 
+def cy_visit_ro(self, node, handlers, gv_fn):
+    self_cls = type(self)
+    d = node.__dict__
+    for key in node._fields:
+        value = d.get(key)
+        if value is None:
+            continue
+        tv = type(value)
+        if tv is list:
+            for i in range(len(value)):
+                child = value[i]
+                tc = type(child)
+                if tc is _LOAD_CLS or tc is _STORE_CLS or tc is _DEL_CLS:
+                    continue
+                if isinstance(child, _AST_CLS):
+                    h = handlers.get(tc)
+                    if h is None:
+                        h = getattr(self_cls, 'visit_' + tc.__name__, gv_fn)
+                        handlers[tc] = h
+                    if h is gv_fn:
+                        cy_visit_ro(self, child, handlers, gv_fn)
+                    else:
+                        h(self, child)
+        elif tv is _LOAD_CLS or tv is _STORE_CLS or tv is _DEL_CLS:
+            continue
+        elif isinstance(value, _AST_CLS):
+            h = handlers.get(tv)
+            if h is None:
+                h = getattr(self_cls, 'visit_' + tv.__name__, gv_fn)
+                handlers[tv] = h
+            if h is gv_fn:
+                cy_visit_ro(self, value, handlers, gv_fn)
+            else:
+                h(self, value)
+
 def _load_native_ast_eval():
     try:
         import os, sys, hashlib, tempfile, importlib.util
@@ -808,6 +843,8 @@ def _load_native_ast_eval():
                         g['cy_transform_visit'] = mod.cy_transform_visit
                     if hasattr(mod, 'cy_copy_visit'):
                         g['cy_copy_visit'] = mod.cy_copy_visit
+                    if hasattr(mod, 'cy_visit_ro'):
+                        g['cy_visit_ro'] = mod.cy_visit_ro
                     _AST_ENGINE_INFO['backend'] = 'cython'
                     _AST_ENGINE_INFO['name'] = 'Argus AST'
                     _AST_ENGINE_INFO['native_loaded'] = True

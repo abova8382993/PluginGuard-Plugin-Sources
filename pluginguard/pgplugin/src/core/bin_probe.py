@@ -16,6 +16,7 @@ from .ast_walk import walk
 MAX_DECOMP = 24 * 1024 * 1024
 MAX_ENV_BYTES = 16 * 1024 * 1024
 _B64_SET = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-')
+_B64_BYTES = frozenset(b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_- \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f')
 _HEX_SET = frozenset('0123456789abcdefABCDEF')
 _B85_SET = frozenset('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~')
 _A85_SET = frozenset(chr(c) for c in range(33, 118)) | {'y', 'z', '<', '~', '>'}
@@ -405,7 +406,7 @@ def _extract_media_polyglot_tails(raw_b: bytes) -> List[bytes]:
 def probe_bytes(raw: bytes, *, allow_assets: bool = False, allow_kpa: bool = False, extra_keys: Optional[List[bytes]] = None, depth: int = 0) -> List[Dict[str, Any]]:
     if not isinstance(raw, (bytes, bytearray)) or depth > 8:
         return []
-    raw_b = bytes(raw)
+    raw_b = raw if type(raw) is bytes else bytes(raw)
     n = len(raw_b)
     if n < 20:
         return []
@@ -502,17 +503,19 @@ def probe_bytes(raw: bytes, *, allow_assets: bool = False, allow_kpa: bool = Fal
             return sub_hits
 
     if depth < 3 and 64 <= n <= MAX_DECOMP:
-        rev_b = raw_b[::-1]
-        if rev_b[:4] in (b'dex\n', b'cdex', b'\x7fELF') or (rev_b[0] & 0x0F == 8 and (rev_b[0] * 256 + rev_b[1]) % 31 == 0) or rev_b[:3] in (b'\x1f\x8b\x08', b'BZh'):
-            sub_hits = probe_bytes(rev_b, allow_assets=allow_assets, allow_kpa=False, depth=depth + 1)
-            for h in sub_hits:
-                if not h['spoof']:
-                    h['codec'] = f'rev->{h["codec"]}'
-                    hits.append(h)
-            if hits:
-                return hits
+        b_last = raw_b[-1]
+        if (b_last & 15 == 8) or b_last in (100, 99, 127, 31, 66):
+            rev_b = raw_b[::-1]
+            if rev_b[:4] in (b'dex\n', b'cdex', b'\x7fELF') or (rev_b[0] & 0x0F == 8 and (rev_b[0] * 256 + rev_b[1]) % 31 == 0) or rev_b[:3] in (b'\x1f\x8b\x08', b'BZh'):
+                sub_hits = probe_bytes(rev_b, allow_assets=allow_assets, allow_kpa=False, depth=depth + 1)
+                for h in sub_hits:
+                    if not h['spoof']:
+                        h['codec'] = f'rev->{h["codec"]}'
+                        hits.append(h)
+                if hits:
+                    return hits
 
-    if depth < 6 and 64 <= n <= MAX_DECOMP and raw_b.lstrip()[:1] in (b'{', b'['):
+    if depth < 6 and 64 <= n <= MAX_DECOMP and raw_b[0] in (123, 91, 32, 9, 10, 13, 11, 12) and raw_b.lstrip()[:1] in (b'{', b'['):
         try:
             j_hits = _probe_json(raw_b.decode('utf-8', 'strict'), allow_kpa=allow_kpa, extra_keys=extra_keys, depth=depth)
             if j_hits:
@@ -520,14 +523,12 @@ def probe_bytes(raw: bytes, *, allow_assets: bool = False, allow_kpa: bool = Fal
         except Exception:
             pass
 
-    if depth < 4 and 64 <= n <= MAX_DECOMP:
+    if depth < 4 and 64 <= n <= MAX_DECOMP and _B64_BYTES.issuperset(raw_b[:256]):
         try:
-            head_txt = raw_b[:256].decode('ascii', 'strict')
-            if set(_WS_RE.sub('', head_txt)) <= _B64_SET:
-                txt = raw_b.decode('ascii', 'ignore')
-                thits = probe_text(txt, allow_assets=allow_assets, allow_kpa=allow_kpa, extra_keys=extra_keys, depth=depth + 1)
-                if thits:
-                    return thits
+            txt = raw_b.decode('ascii', 'ignore')
+            thits = probe_text(txt, allow_assets=allow_assets, allow_kpa=allow_kpa, extra_keys=extra_keys, depth=depth + 1)
+            if thits:
+                return thits
         except Exception:
             pass
 

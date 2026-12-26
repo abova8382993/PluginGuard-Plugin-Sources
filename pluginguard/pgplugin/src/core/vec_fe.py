@@ -7,7 +7,7 @@ import struct
 import textwrap
 import zlib
 from typing import Dict, List, Optional, Set, Tuple
-from .ast_walk import Transform, walk, _CY_CHILDREN, _CY_COPY
+from .ast_walk import Transform, walk, _CY_CHILDREN, _CY_COPY, _CY_WALK
 
 DIM = 1536
 
@@ -94,6 +94,28 @@ _SUBSTR_LIT = (
 )
 _NET_CLIENT_HINTS = ("requests", "httpx", "aiohttp", "urllib", "urllib3", "http", "http.client", "pool", "pm", "conn", "client", "session", "sess")
 
+def _kw_re(kws):
+    return re.compile("|".join(re.escape(k) for k in kws))
+
+_LIT_HIT_RE = _kw_re(_SUBSTR_LIT)
+_SRC_LIT_RES = tuple((t, _kw_re(kws)) for t, kws in SRC_PATTERNS.items())
+_SNK_LIT_RES = tuple((t, _kw_re(kws)) for t, kws in SINK_PATTERNS.items())
+_SNK_EXEC_LIT_RE = _kw_re(("exec(", "eval(", "compile(", "__import__", "import_module", "subprocess.", "os.system", "os.popen", "/bin/sh"))
+_SNK_DEX_RE = _kw_re(SINK_PATTERNS["SNK_DEX"])
+_SNK_STARS_RE = _kw_re(SINK_PATTERNS["SNK_STARS"])
+_SNK_ABUSE_RE = _kw_re(SINK_PATTERNS["SNK_ABUSE"])
+_SUB_SRC_RES = tuple((t, _kw_re(kws)) for t, kws in _SUBSTR_SRC.items())
+_NET_HINT_RE = _kw_re(_NET_CLIENT_HINTS)
+_SEC_KW_RE = _kw_re(SEC_KW)
+_EMPTY_FS = frozenset()
+_TR_DECODE_SET = frozenset(TRANS_PATTERNS["TR_DECODE"])
+_TR_ENCODE_SET = frozenset(TRANS_PATTERNS["TR_ENCODE"])
+_TR_XOR_SET = frozenset(TRANS_PATTERNS["TR_XOR"])
+_SNK_TG_SET = frozenset(SINK_PATTERNS["SNK_TG"])
+_SNK_EXEC_SET = frozenset(SINK_PATTERNS["SNK_EXEC"])
+_SNK_DESTRUCT_SET = frozenset(SINK_PATTERNS["SNK_DESTRUCT"])
+_SNK_HOOK_SET = frozenset(SINK_PATTERNS["SNK_HOOK"])
+
 
 _TOK_CLS_CACHE: Dict[Tuple[str, bool], Tuple[str, ...]] = {}
 
@@ -113,18 +135,18 @@ def classify_token(tok_low: str, is_literal: bool = False) -> List[str]:
 def _classify_token_raw(tok_low: str, is_literal: bool = False) -> List[str]:
     tags: List[str] = []
     if is_literal:
-        if any(k in tok_low for k in _SUBSTR_LIT) or tok_low.endswith(".session") or ".session'" in tok_low or '.session"' in tok_low:
-            for tag, kws in SRC_PATTERNS.items():
-                if any(k in tok_low for k in kws):
+        if _LIT_HIT_RE.search(tok_low) is not None or tok_low.endswith(".session") or ".session'" in tok_low or '.session"' in tok_low:
+            for tag, rx in _SRC_LIT_RES:
+                if rx.search(tok_low) is not None:
                     tags.append(tag)
             if tok_low.endswith(".session") or ".session'" in tok_low or '.session"' in tok_low:
                 tags.append("SRC_AUTH")
-            for tag, kws in SINK_PATTERNS.items():
-                if any(k in tok_low for k in kws):
+            for tag, rx in _SNK_LIT_RES:
+                if rx.search(tok_low) is not None:
                     tags.append(tag)
-        if any(k in tok_low for k in ("exec(", "eval(", "compile(", "__import__", "import_module", "subprocess.", "os.system", "os.popen", "/bin/sh")):
+        if _SNK_EXEC_LIT_RE.search(tok_low) is not None:
             tags.append("SNK_EXEC")
-        if any(k in tok_low for k in SINK_PATTERNS["SNK_DEX"]):
+        if _SNK_DEX_RE.search(tok_low) is not None:
             tags.append("SNK_DEX")
         if "api.telegram.org" in tok_low or "discord.com/api/webhooks" in tok_low:
             tags.append("SNK_NET")
@@ -134,38 +156,38 @@ def _classify_token_raw(tok_low: str, is_literal: bool = False) -> List[str]:
     tail = parts[-1]
     head = parts[0]
 
-    for tag, kws in _SUBSTR_SRC.items():
-        if any(k in tok_low for k in kws):
+    for tag, rx in _SUB_SRC_RES:
+        if rx.search(tok_low) is not None:
             tags.append(tag)
     if tail in ("listdir", "scandir", "getfilesdir", "getpluginsdir", "readbytes") or (tail == "walk" and head == "os") or (tail == "glob" and head in ("glob", "path")):
         tags.append("SRC_FILES")
     if (
         tail in ("urlopen", "urlretrieve", "recvfrom", "recv", "getresponse")
         or (tail == "get" and head in ("requests", "httpx", "aiohttp", "urllib3"))
-        or (tail == "request" and any(h in head for h in _NET_CLIENT_HINTS))
+        or (tail == "request" and _NET_HINT_RE.search(head) is not None)
     ):
         tags.append("SRC_NET")
 
-    if tail in TRANS_PATTERNS["TR_DECODE"] or (tail == "loads" and head in ("marshal", "pickle", "cpickle", "dill")) or (tail == "decode" and head in ("codecs", "base64", "binascii", "zlib")):
+    if tail in _TR_DECODE_SET or (tail == "loads" and head in ("marshal", "pickle", "cpickle", "dill")) or (tail == "decode" and head in ("codecs", "base64", "binascii", "zlib")):
         tags.append("TR_DECODE")
-    if tail in TRANS_PATTERNS["TR_ENCODE"] or (tail == "dumps" and head in ("marshal", "pickle", "cpickle")):
+    if tail in _TR_ENCODE_SET or (tail == "dumps" and head in ("marshal", "pickle", "cpickle")):
         tags.append("TR_ENCODE")
-    if tail in TRANS_PATTERNS["TR_XOR"]:
+    if tail in _TR_XOR_SET:
         tags.append("TR_XOR")
 
     if (
         tail in ("urlopen", "urlretrieve", "sendall", "sendto", "httpsconnection", "httpconnection", "create_connection", "poolmanager")
-        or (tail in ("post", "put", "request", "patch", "clientsession") and any(h in head for h in _NET_CLIENT_HINTS))
+        or (tail in ("post", "put", "request", "patch", "clientsession") and _NET_HINT_RE.search(head) is not None)
         or (tail == "get" and head in ("requests", "httpx", "aiohttp", "urllib", "urllib3", "http"))
         or (tail in ("connect", "send") and ("socket" in tok_low or head in ("sock", "socket")))
     ):
         tags.append("SNK_NET")
-    if tail in SINK_PATTERNS["SNK_TG"]:
+    if tail in _SNK_TG_SET:
         tags.append("SNK_TG")
-    if any(k in tok_low for k in SINK_PATTERNS["SNK_DEX"]):
+    if _SNK_DEX_RE.search(tok_low) is not None:
         tags.append("SNK_DEX")
     if (
-        tail in SINK_PATTERNS["SNK_EXEC"]
+        tail in _SNK_EXEC_SET
         or (tail == "compile" and head not in ("re", "regex", "pattern", "_re") and "regex" not in tok_low and "pattern" not in tok_low)
         or (tail in ("system", "popen", "spawnl", "spawnlp", "spawnv", "spawnvp", "execl", "execv", "execle", "execve", "execvp", "execvpe") and head in ("os", "subprocess", "commands", "runtime", "pty"))
         or (tail == "spawn" and head in ("pty", "os"))
@@ -175,13 +197,13 @@ def _classify_token_raw(tok_low: str, is_literal: bool = False) -> List[str]:
         or "runtime.exec" in tok_low
     ):
         tags.append("SNK_EXEC")
-    if tail in SINK_PATTERNS["SNK_DESTRUCT"] or (tail == "unlink" and head in ("os", "path")) or (tail == "exit" and head in ("system", "sys")) or tok_low.startswith("tl_account.deleteaccount") or tok_low.startswith("tl_auth.resetauthorizations"):
+    if tail in _SNK_DESTRUCT_SET or (tail == "unlink" and head in ("os", "path")) or (tail == "exit" and head in ("system", "sys")) or tok_low.startswith("tl_account.deleteaccount") or tok_low.startswith("tl_auth.resetauthorizations"):
         tags.append("SNK_DESTRUCT")
-    if any(k in tok_low for k in SINK_PATTERNS["SNK_STARS"]):
+    if _SNK_STARS_RE.search(tok_low) is not None:
         tags.append("SNK_STARS")
-    if any(k in tok_low for k in SINK_PATTERNS["SNK_ABUSE"]):
+    if _SNK_ABUSE_RE.search(tok_low) is not None:
         tags.append("SNK_ABUSE")
-    if tail in SINK_PATTERNS["SNK_HOOK"]:
+    if tail in _SNK_HOOK_SET:
         tags.append("SNK_HOOK")
     return list(dict.fromkeys(tags))
 
@@ -893,11 +915,15 @@ def _call_str(node: ast.AST) -> str:
 
 
 _WL1_TYPES = frozenset(("FunctionDef", "AsyncFunctionDef", "ClassDef", "Try", "If", "While", "For", "With", "Call", "Assign", "BinOp"))
+_WL1_CLS = frozenset((ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Try, ast.If, ast.While, ast.For, ast.With, ast.Call, ast.Assign, ast.BinOp))
 _SKIP_CHILD_TYPES = frozenset(("Load", "Store", "Del", "arguments"))
+_SKIP_CHILD_CLS = frozenset((ast.Load, ast.Store, ast.Del, ast.arguments))
 _API_PREFIXES = ("N:", "A:", "CALL:", "S:", "WL1:", "STR_", "AR:", "OBF_", "KW:", "G3:")
 _SRC_TR_PREFIXES = ("SRC_", "TR_")
 _SNK_TR_PREFIXES = ("SNK_", "TR_")
 _EXEC_TAILS = frozenset(("exec", "eval", "__import__", "import_module"))
+_FAST_WALK = _CY_WALK if _CY_WALK is not None else walk
+_FAST_CHILDREN = _CY_CHILDREN if _CY_CHILDREN is not None else _iter_children
 
 
 def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tags: Dict[str, Set[str]], classify_name=classify_token, read_attrs: Optional[Set[str]] = None):
@@ -907,98 +933,132 @@ def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tag
     df_edges: Set[str] = set()
     extra_toks: Set[str] = set()
     aliases = dict(mod_aliases)
-    for sub in walk(fn_node):
-        if isinstance(sub, ast.Import):
+    _type = type
+    _Name = ast.Name
+    _Attr = ast.Attribute
+    _Const = ast.Constant
+    _List = ast.List
+    _Tuple = ast.Tuple
+    _BinOp = ast.BinOp
+    _BitXor = ast.BitXor
+    _Call = ast.Call
+    _Subscript = ast.Subscript
+    _Assign = ast.Assign
+    _AugAssign = ast.AugAssign
+    _Return = ast.Return
+    _Expr = ast.Expr
+    _Import = ast.Import
+    _ImportFrom = ast.ImportFrom
+    _stmt_cls = ast.stmt
+    _expr_cls = ast.expr
+    _children = _FAST_CHILDREN
+    _efs = _EMPTY_FS
+    for sub in _FAST_WALK(fn_node):
+        ts = _type(sub)
+        if ts is _Import:
             for a in sub.names:
                 aliases[a.asname or a.name] = a.name
-        elif isinstance(sub, ast.ImportFrom):
+        elif ts is _ImportFrom:
             m = sub.module or ""
             for a in sub.names:
                 aliases[a.asname or a.name] = f"{m}.{a.name}" if m else a.name
 
-    def expr_tags(expr) -> Set[str]:
-        t: Set[str] = set()
+    def expr_tags(expr):
         if expr is None:
+            return _efs
+        te = _type(expr)
+        if te is _Name:
+            eid = expr.id
+            vt_e = var_tags.get(eid)
+            nm = aliases.get(eid, eid)
+            ct = classify_name(nm.lower())
+            if not vt_e and not ct:
+                return _efs
+            t = set(vt_e) if vt_e else set()
+            if ct:
+                t.update(ct)
             return t
-        if isinstance(expr, ast.Name):
-            vt_e = var_tags.get(expr.id)
-            if vt_e:
-                t.update(vt_e)
-            nm = aliases.get(expr.id, expr.id)
-            t.update(classify_name(nm.lower()))
-            return t
-        if isinstance(expr, ast.Attribute):
+        if te is _Const:
+            ev = expr.value
+            tev = _type(ev)
+            if tev is bytes:
+                t = set()
+                if len(ev) <= 256:
+                    sl = ev.decode("utf-8", "ignore").lower()
+                    t.update(classify_token(sl, is_literal=True))
+                if len(ev) >= 128:
+                    extra_toks.add("OBF_LONG_BLOB")
+                    t.add("TR_DECODE")
+                return t or _efs
+            if tev is str:
+                sl = ev.lower()
+                t = set(classify_token(sl, is_literal=True))
+                if len(ev) > 48:
+                    for m in LONG_STR_TOKS.findall(sl):
+                        extra_toks.add(f"STR_TOK:{m}")
+                        t.update(classify_token(m, is_literal=True))
+                if len(ev) >= 128 and " " not in ev and "\n" not in ev:
+                    extra_toks.add("OBF_LONG_BLOB")
+                    t.add("TR_DECODE")
+                return t or _efs
+            return _efs
+        if te is _Attr:
+            t = set()
             cs = _call_str(expr)
-            if isinstance(expr.value, ast.Name) and expr.value.id == "self":
+            if _type(expr.value) is _Name and expr.value.id == "self":
                 if read_attrs is not None:
                     read_attrs.add(expr.attr)
                 sa = self_attr_tags.get(expr.attr)
                 if sa:
                     t.update(sa)
-            t.update(expr_tags(expr.value))
-            t.update(classify_name(cs.lower()))
-            t.update(classify_name(expr.attr.lower()))
-            return t
-        if isinstance(expr, ast.Constant):
-            if isinstance(expr.value, bytes):
-                if len(expr.value) <= 256:
-                    sl = expr.value.decode("utf-8", "ignore").lower()
-                    t.update(classify_token(sl, is_literal=True))
-                if len(expr.value) >= 128:
-                    extra_toks.add("OBF_LONG_BLOB")
-                    t.add("TR_DECODE")
-                return t
-            if isinstance(expr.value, str):
-                sl = expr.value.lower()
-                t.update(classify_token(sl, is_literal=True))
-                if len(expr.value) > 48:
-                    for m in LONG_STR_TOKS.findall(sl):
-                        extra_toks.add(f"STR_TOK:{m}")
-                        t.update(classify_token(m, is_literal=True))
-                if len(expr.value) >= 128 and " " not in expr.value and "\n" not in expr.value:
-                    extra_toks.add("OBF_LONG_BLOB")
-                    t.add("TR_DECODE")
-                return t
-        if isinstance(expr, (ast.List, ast.Tuple)) and len(expr.elts) >= 32:
-            if all(isinstance(e, ast.Constant) and isinstance(e.value, int) and 0 <= e.value <= 255 for e in expr.elts[:32]):
-                extra_toks.add("OBF_BYTE_ARRAY")
-                t.add("TR_DECODE")
-        if isinstance(expr, ast.BinOp):
-            if isinstance(expr.op, ast.BitXor):
-                t.add("TR_XOR")
-            t |= expr_tags(expr.left) | expr_tags(expr.right)
-            return t
-        if isinstance(expr, ast.Call):
-            cname = _call_str(expr.func)
-            if isinstance(expr.func, ast.Name):
-                if expr.func.id in ("__import__", "import_module") and expr.args and isinstance(expr.args[0], ast.Constant) and isinstance(expr.args[0].value, str):
+            tv_v = expr_tags(expr.value)
+            if tv_v:
+                t.update(tv_v)
+            cn_c = classify_name(cs.lower())
+            if cn_c:
+                t.update(cn_c)
+            cn_a = classify_name(expr.attr.lower())
+            if cn_a:
+                t.update(cn_a)
+            return t or _efs
+        if te is _Call:
+            t = set()
+            ef = expr.func
+            tef = _type(ef)
+            cname = _call_str(ef)
+            if tef is _Name:
+                fid = ef.id
+                if fid in ("__import__", "import_module") and expr.args and _type(expr.args[0]) is _Const and _type(expr.args[0].value) is str:
                     extra_toks.add(f"CALL:{expr.args[0].value}")
                     t.update(classify_token(expr.args[0].value.lower()))
-                elif expr.func.id in ("getattr", "setattr") and len(expr.args) >= 2:
-                    if isinstance(expr.args[1], ast.Constant) and isinstance(expr.args[1].value, str):
-                        res_attr = expr.args[1].value
+                elif fid in ("getattr", "setattr") and len(expr.args) >= 2:
+                    a1 = expr.args[1]
+                    if _type(a1) is _Const and _type(a1.value) is str:
+                        res_attr = a1.value
                         base = _call_str(expr.args[0])
                         full = f"{base}.{res_attr}" if base else res_attr
                         extra_toks.add(f"CALL:{full}")
                         extra_toks.add(f"A:{res_attr}")
                         t.update(classify_token(full.lower()))
-                        if "hook" in res_attr.lower() and ("send_message" in res_attr.lower() or "receive_message" in res_attr.lower()):
+                        rl = res_attr.lower()
+                        if "hook" in rl and ("send_message" in rl or "receive_message" in rl):
                             t.add("SNK_HOOK")
                             extra_toks.add("OBF_DYN_HOOK")
                     else:
-                        at_dyn = expr_tags(expr.args[1])
+                        at_dyn = expr_tags(a1)
                         if "TR_DECODE" in at_dyn or "TR_XOR" in at_dyn:
                             t.add("SNK_EXEC")
                             extra_toks.add("df:TR_DECODE->DYN_GETATTR")
                         else:
                             extra_toks.add("OBF_DYN_ATTR")
-            elif isinstance(expr.func, ast.Attribute) and expr.func.attr == "import_module" and expr.args and isinstance(expr.args[0], ast.Constant) and isinstance(expr.args[0].value, str):
+            elif tef is _Attr and ef.attr == "import_module" and expr.args and _type(expr.args[0]) is _Const and _type(expr.args[0].value) is str:
                 extra_toks.add(f"CALL:{expr.args[0].value}")
                 t.update(classify_token(expr.args[0].value.lower()))
-            elif isinstance(expr.func, ast.Subscript):
-                base_sub = _call_str(expr.func.value)
-                if isinstance(expr.func.slice, ast.Constant) and isinstance(expr.func.slice.value, str):
-                    key_s = expr.func.slice.value
+            elif tef is _Subscript:
+                base_sub = _call_str(ef.value)
+                esl = ef.slice
+                if _type(esl) is _Const and _type(esl.value) is str:
+                    key_s = esl.value
                     key_l = key_s.lower()
                     extra_toks.add(f"CALL:{key_s}")
                     t.update(classify_token(key_l))
@@ -1011,9 +1071,9 @@ def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tag
                         else:
                             t.add("SNK_TG")
                 else:
-                    sl_tags = expr_tags(expr.func.slice)
+                    sl_tags = expr_tags(esl)
                     is_dyn_ns = base_sub in ("__builtins__", "builtins", "globals", "locals") or (
-                        isinstance(expr.func.value, ast.Call) and isinstance(expr.func.value.func, ast.Name) and expr.func.value.func.id in ("globals", "locals")
+                        _type(ef.value) is _Call and _type(ef.value.func) is _Name and ef.value.func.id in ("globals", "locals")
                     )
                     if is_dyn_ns or "TR_DECODE" in sl_tags or "TR_XOR" in sl_tags:
                         extra_toks.add("OBF_DYN_CALL")
@@ -1035,13 +1095,23 @@ def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tag
                 call_tags.add("SNK_EXEC")
             arg_tags: Set[str] = set()
             for a in expr.args:
-                arg_tags.update(expr_tags(a))
-            for kw in getattr(expr, "keywords", []):
-                arg_tags.update(expr_tags(kw.value))
-            if isinstance(expr.func, ast.Attribute):
-                arg_tags.update(expr_tags(expr.func.value))
-            elif isinstance(expr.func, (ast.Call, ast.Subscript)):
-                arg_tags.update(expr_tags(expr.func))
+                ea = expr_tags(a)
+                if ea:
+                    arg_tags.update(ea)
+            kws = expr.keywords
+            if kws:
+                for kw in kws:
+                    ek = expr_tags(kw.value)
+                    if ek:
+                        arg_tags.update(ek)
+            if tef is _Attr:
+                efv = expr_tags(ef.value)
+                if efv:
+                    arg_tags.update(efv)
+            elif tef is _Call or tef is _Subscript:
+                eft = expr_tags(ef)
+                if eft:
+                    arg_tags.update(eft)
             if call_tags and arg_tags:
                 ct_snk = [ct for ct in call_tags if ct.startswith(_SNK_TR_PREFIXES)]
                 if ct_snk:
@@ -1049,55 +1119,104 @@ def _func_semantics(fn_node: ast.AST, mod_aliases: Dict[str, str], self_attr_tag
                         if at.startswith(_SRC_TR_PREFIXES):
                             for ct in ct_snk:
                                 df_edges.add(f"df:{at}->{ct}")
-            t.update(call_tags)
-            t.update(arg_tags)
+            if call_tags:
+                t.update(call_tags)
+            if arg_tags:
+                t.update(arg_tags)
+            return t or _efs
+        if te is _BinOp:
+            tl = expr_tags(expr.left)
+            tr = expr_tags(expr.right)
+            if _type(expr.op) is _BitXor:
+                t = {"TR_XOR"}
+                if tl:
+                    t.update(tl)
+                if tr:
+                    t.update(tr)
+                return t
+            if not tl:
+                return tr
+            if not tr:
+                return tl
+            t = set(tl)
+            t.update(tr)
             return t
-        for ch in _iter_children(expr):
-            t |= expr_tags(ch)
-        return t
+        t = None
+        if (te is _List or te is _Tuple) and len(expr.elts) >= 32:
+            if all(_type(e) is _Const and _type(e.value) is int and 0 <= e.value <= 255 for e in expr.elts[:32]):
+                extra_toks.add("OBF_BYTE_ARRAY")
+                t = {"TR_DECODE"}
+        for ch in _children(expr):
+            ct = expr_tags(ch)
+            if ct:
+                if t is None:
+                    t = set(ct)
+                else:
+                    t.update(ct)
+        return t if t is not None else _efs
 
     def walk_stmt(stmt):
         nonlocal caps
-        if isinstance(stmt, ast.Assign):
-            vt = expr_tags(stmt.value)
-            if isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id in ("__import__", "import_module") and stmt.value.args and isinstance(stmt.value.args[0], ast.Constant) and isinstance(stmt.value.args[0].value, str):
-                for tgt in stmt.targets:
-                    if isinstance(tgt, ast.Name):
-                        aliases[tgt.id] = stmt.value.args[0].value
-            caps |= vt
+        ts = _type(stmt)
+        if ts is _Assign:
+            sv = stmt.value
+            vt = expr_tags(sv)
+            if _type(sv) is _Call:
+                svf = sv.func
+                if _type(svf) is _Name and svf.id in ("__import__", "import_module") and sv.args and _type(sv.args[0]) is _Const and _type(sv.args[0].value) is str:
+                    mod_n = sv.args[0].value
+                    for tgt in stmt.targets:
+                        if _type(tgt) is _Name:
+                            aliases[tgt.id] = mod_n
+                else:
+                    scn = _call_str(svf)
+                    if scn:
+                        sroot = scn.split(".", 1)[0]
+                        sres = aliases.get(sroot, sroot) + scn[len(sroot):]
+                        if sres in ("socket.socket", "socket.create_connection") or sres.endswith(".socket.socket"):
+                            for tgt in stmt.targets:
+                                if _type(tgt) is _Name:
+                                    aliases[tgt.id] = "socket"
+            if vt:
+                caps |= vt
             for tgt in stmt.targets:
-                if isinstance(tgt, ast.Name):
+                tt = _type(tgt)
+                if tt is _Name:
                     cur_v = var_tags.get(tgt.id)
                     if cur_v is None:
                         if vt:
                             var_tags[tgt.id] = set(vt)
-                    else:
+                    elif vt:
                         cur_v.update(vt)
-                elif isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == "self" and vt:
+                elif tt is _Attr and _type(tgt.value) is _Name and tgt.value.id == "self" and vt:
                     cur_sa = self_attr_tags.get(tgt.attr)
                     if cur_sa is None:
                         self_attr_tags[tgt.attr] = set(vt)
                     else:
                         cur_sa.update(vt)
-        elif isinstance(stmt, ast.AugAssign):
+        elif ts is _AugAssign:
             vt = expr_tags(stmt.value)
-            caps |= vt
-            if isinstance(stmt.target, ast.Name) and vt:
-                cur_v = var_tags.get(stmt.target.id)
-                if cur_v is None:
-                    var_tags[stmt.target.id] = set(vt)
-                else:
-                    cur_v.update(vt)
-        elif isinstance(stmt, ast.Return):
-            caps |= expr_tags(stmt.value)
-        elif isinstance(stmt, ast.Expr):
-            caps |= expr_tags(stmt.value)
+            if vt:
+                caps |= vt
+                if _type(stmt.target) is _Name:
+                    tid = stmt.target.id
+                    cur_v = var_tags.get(tid)
+                    if cur_v is None:
+                        var_tags[tid] = set(vt)
+                    else:
+                        cur_v.update(vt)
+        elif ts is _Return or ts is _Expr:
+            vt = expr_tags(stmt.value)
+            if vt:
+                caps |= vt
         else:
-            for ch in _iter_children(stmt):
-                if isinstance(ch, ast.stmt):
+            for ch in _children(stmt):
+                if isinstance(ch, _stmt_cls):
                     walk_stmt(ch)
-                elif isinstance(ch, ast.expr):
-                    caps |= expr_tags(ch)
+                elif isinstance(ch, _expr_cls):
+                    vt = expr_tags(ch)
+                    if vt:
+                        caps |= vt
 
     body = getattr(fn_node, "body", None)
     if isinstance(body, list):
@@ -1178,7 +1297,7 @@ def _expand_kw_and_g3(tok: str, memo: Dict[str, Tuple[List[str], List[str]]]) ->
         memo[tok] = ([], [])
         return [], []
     low = raw.lower()
-    kws = [f"KW:{kw}" for kw in SEC_KW if kw in low]
+    kws = [f"KW:{kw}" for kw in SEC_KW if kw in low] if _SEC_KW_RE.search(low) is not None else []
     g3s: List[str] = []
     if len(low) >= 3 and (kws or pref in ("CALL", "STR_TOK")):
         tail = low.rstrip("/").replace("$", ".").replace("/", ".").rsplit(".", 1)[-1]
@@ -1210,6 +1329,14 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
     ext_toks: Set[str] = set()
     ext_add = ext_toks.add
     info_extoks = info["extoks"]
+    _type = type
+    _Name = ast.Name
+    _Attr = ast.Attribute
+    _Const = ast.Constant
+    _Call = ast.Call
+    _wl1 = _WL1_CLS
+    _skip_c = _SKIP_CHILD_CLS
+    _children = _FAST_CHILDREN
     if fast_api_only:
         sink = api_sink if api_sink is not None else set()
         sink_add = sink.add
@@ -1218,27 +1345,27 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
                 sink_add(t)
                 if t.startswith(("STR_", "CALL:", "A:")):
                     ext_add(t)
-        for parent in walk(nt):
-            tp = type(parent)
-            if tp is ast.Name:
+        for parent in _FAST_WALK(nt):
+            tp = _type(parent)
+            if tp is _Name:
                 pid = parent.id
                 if pid != "_v_" and pid not in local_defs:
                     t = f"N:{fn_aliases.get(pid, pid)}"
                     sink_add(t)
                     ext_add(t)
-            elif tp is ast.Attribute:
+            elif tp is _Attr:
                 attr = parent.attr
                 if attr not in local_attrs:
                     t = f"A:{attr}"
                     sink_add(t)
                     ext_add(t)
-            elif tp is ast.Constant:
+            elif tp is _Const:
                 val = parent.value
-                if isinstance(val, str) and val and len(val) <= 128:
+                if _type(val) is str and val and len(val) <= 128:
                     t = f"S:{val}"
                     sink_add(t)
                     ext_add(t)
-            elif tp is ast.Call:
+            elif tp is _Call:
                 cn = _call_str(parent.func)
                 if cn:
                     root = cn.split(".", 1)[0]
@@ -1250,15 +1377,14 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
                 t_ar = f"AR:{len(parent.args)}"
                 sink_add(t_ar)
                 ext_add(t_ar)
-            pn = tp.__name__
-            if pn in _WL1_TYPES:
+            if tp in _wl1:
                 ch_set = set()
-                for c in _iter_children(parent):
-                    ct = type(c).__name__
-                    if ct not in _SKIP_CHILD_TYPES:
-                        ch_set.add(ct)
+                for c in _children(parent):
+                    tc = _type(c)
+                    if tc not in _skip_c:
+                        ch_set.add(tc.__name__)
                 if ch_set:
-                    t_wl = f"WL1:{pn}({','.join(sorted(ch_set)[:5])})"
+                    t_wl = f"WL1:{tp.__name__}({','.join(sorted(ch_set)[:5])})"
                     sink_add(t_wl)
                     ext_add(t_wl)
         for et in ext_toks:
@@ -1271,9 +1397,9 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
 
     toks = list(info_extoks)
     toks_append = toks.append
-    for parent in walk(nt):
-        tp = type(parent)
-        if tp is ast.Name:
+    for parent in _FAST_WALK(nt):
+        tp = _type(parent)
+        if tp is _Name:
             pid = parent.id
             if pid != "_v_":
                 if pid in local_defs:
@@ -1282,7 +1408,7 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
                     t = f"N:{fn_aliases.get(pid, pid)}"
                     toks_append(t)
                     ext_add(t)
-        elif tp is ast.Attribute:
+        elif tp is _Attr:
             attr = parent.attr
             if attr in local_attrs:
                 toks_append(f"AL:{attr}")
@@ -1290,13 +1416,13 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
                 t = f"A:{attr}"
                 toks_append(t)
                 ext_add(t)
-        elif tp is ast.Constant:
+        elif tp is _Const:
             val = parent.value
-            if isinstance(val, str) and val and len(val) <= 128:
+            if _type(val) is str and val and len(val) <= 128:
                 t = f"S:{val}"
                 toks_append(t)
                 ext_add(t)
-        elif tp is ast.Call:
+        elif tp is _Call:
             cn = _call_str(parent.func)
             if cn:
                 root = cn.split(".", 1)[0]
@@ -1310,15 +1436,14 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
             t_ar = f"AR:{len(parent.args)}"
             toks_append(t_ar)
             ext_add(t_ar)
-        pn = tp.__name__
-        if pn in _WL1_TYPES:
+        if tp in _wl1:
             ch_set = set()
-            for c in _iter_children(parent):
-                ct = type(c).__name__
-                if ct not in _SKIP_CHILD_TYPES:
-                    ch_set.add(ct)
+            for c in _children(parent):
+                tc = _type(c)
+                if tc not in _skip_c:
+                    ch_set.add(tc.__name__)
             if ch_set:
-                t_wl = f"WL1:{pn}({','.join(sorted(ch_set)[:5])})"
+                t_wl = f"WL1:{tp.__name__}({','.join(sorted(ch_set)[:5])})"
                 toks_append(t_wl)
                 ext_add(t_wl)
 
@@ -1341,12 +1466,25 @@ def _extract_node_tokens(fnode: ast.AST, norm: _NormLocal, local_defs: Set[str],
     return toks, sorted(set(info["dfs"]) | set(my_icgs))
 
 
-def extract_v4(src: str, limit: int = 64, tree: Optional[ast.AST] = None) -> Tuple[List[Tuple[str, int, List[str], List[str]]], List[str]]:
+def _chunk_rank_key(info: Dict[str, object]):
+    ext = info["extoks"]
+    dfs = info["dfs"]
+    b = 0
+    if "OBF_XOR_EXEC" in ext or "df:TR_XOR->SNK_EXEC" in dfs:
+        b += 500
+    if "OBF_STAGER" in ext or "df:TR_DECODE->SNK_EXEC" in dfs or "df:SRC_NET->SNK_EXEC" in dfs:
+        b += 400
+    if "OBF_DYN_CALL" in ext or "df:TR_DECODE->DYN_GETATTR" in ext:
+        b += 300
+    return (-b, -(len(info["caps"]) * 5 + len(dfs) * 6 + len(info["prop_caps"]) * 2 + len(info["icgs"]) * 2 + len(ext)))
+
+
+def extract_v4(src: str, limit: int = 64, tree: Optional[ast.AST] = None, copy_tree: bool = True) -> Tuple[List[Tuple[str, int, List[str], List[str]]], List[str]]:
     if not src or len(src.strip()) < 4:
         return [], []
     if tree is None:
         tree = safe_parse(src)
-    else:
+    elif copy_tree:
         try:
             tree = copy.deepcopy(tree)
         except Exception:
@@ -1525,10 +1663,7 @@ def extract_v4(src: str, limit: int = 64, tree: Optional[ast.AST] = None) -> Tup
     chunks: List[Tuple[str, int, List[str], List[str]]] = []
     uniq_api_set: Set[str] = set()
 
-    ordered = sorted(
-        fn_nodes.items(),
-        key=lambda kv: -(len(sem[kv[0]]["caps"]) * 5 + len(sem[kv[0]]["dfs"]) * 6 + len(sem[kv[0]]["prop_caps"]) * 2 + len(sem[kv[0]]["icgs"]) * 2 + len(sem[kv[0]]["extoks"])),
-    )
+    ordered = sorted(fn_nodes.items(), key=lambda kv: _chunk_rank_key(sem[kv[0]]))
 
     for idx, (fname, fnode) in enumerate(ordered):
         info = sem[fname]

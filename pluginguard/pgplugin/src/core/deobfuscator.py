@@ -18,7 +18,7 @@ import types
 import urllib.request
 from typing import List, Dict, Any, Tuple, Optional
 from .ast_fold import ASTFold
-from .ast_walk import Transform, walk
+from .ast_walk import Transform, walk, _CY_TRANSFORM
 from .const_prop import ConstProp
 from .vec_fe import CopyVisitor
 from .ast_eval import ASTEval, MockBuiltins, MockInstance
@@ -196,8 +196,11 @@ def _unpack_recursive_payloads(self, code_str: str, max_layers: int=64, tree=Non
             best_resolved = self._resolve_string_decoders(best_unpacked)
             b_tree = getattr(self, '_last_dec_tree', None)
             b_unp = bool(getattr(self, '_last_dec_unparsed', False))
+            b_conv = bool(getattr(self, '_last_dec_converged', False))
+            if b_conv and hasattr(self, '_unpacked_resolved_map') and isinstance(self._unpacked_resolved_map, dict):
+                self._unpacked_resolved_map[best_unpacked] = best_resolved
             if hasattr(self, '_unpacked_dec_meta') and isinstance(self._unpacked_dec_meta, dict):
-                self._unpacked_dec_meta[best_resolved] = (int(getattr(self, '_last_dec_entropy_drops', 0)), int(getattr(self, '_last_dec_crypto_folds', 0)), bool(getattr(self, '_last_dec_converged', False)), b_tree, b_unp)
+                self._unpacked_dec_meta[best_resolved] = (int(getattr(self, '_last_dec_entropy_drops', 0)), int(getattr(self, '_last_dec_crypto_folds', 0)), b_conv, b_tree, b_unp)
             st = layer + 1 + (1 if best_resolved != best_unpacked else 0)
             layers.append((f'unpacked_layer_{layer + 1}', best_resolved, st))
             current = best_unpacked
@@ -206,16 +209,22 @@ def _unpack_recursive_payloads(self, code_str: str, max_layers: int=64, tree=Non
             break
     return layers
 
+_ASCII_WS = frozenset((9, 10, 11, 12, 13, 28, 29, 30, 31, 32))
+
 def _ascii_entropy(val) -> float:
-    s = val.decode('latin1', 'ignore') if isinstance(val, (bytes, bytearray)) else str(val)
-    chars = [c for c in s if ord(c) < 128 and not c.isspace()]
-    n = len(chars)
+    b = val if type(val) is bytes else (bytes(val) if isinstance(val, bytearray) else str(val).encode('ascii', 'ignore'))
+    ws = _ASCII_WS
+    freq = {}
+    n = 0
+    for c in b:
+        if c < 128 and c not in ws:
+            n += 1
+            freq[c] = freq.get(c, 0) + 1
     if not n:
         return 0.0
-    freq = {}
-    for c in chars:
-        freq[c] = freq.get(c, 0) + 1
-    return sum((-(cnt / n) * math.log2(cnt / n) for cnt in freq.values()))
+    inv = 1.0 / n
+    log2 = math.log2
+    return sum((-(cnt * inv) * log2(cnt * inv) for cnt in freq.values()))
 
 _CRYPTO_CALLS = frozenset(('chr', 'ord'))
 _CRYPTO_ATTRS = frozenset(('b64decode', 'fromhex', 'decompress'))
@@ -286,17 +295,20 @@ def _deps_key(deps, env, dirty_fns, mod_dirty):
             return None
     return tuple(parts)
 
-def _resolve_string_decoders(self, p_code: str) -> str:
+def _resolve_string_decoders(self, p_code: str, tree: Optional[ast.AST]=None) -> str:
     self._last_dec_entropy_drops = 0
     self._last_dec_crypto_folds = 0
     self._last_dec_converged = False
     self._last_dec_tree = None
     self._last_dec_unparsed = False
     current = p_code
-    try:
-        p_tree = ast.parse(current)
-    except Exception:
-        return current
+    if tree is not None:
+        p_tree = tree
+    else:
+        try:
+            p_tree = ast.parse(current)
+        except Exception:
+            return current
     dec_entropy_drops = 0
     dec_crypto_folds = 0
     exhausted_fns = set()
@@ -309,6 +321,8 @@ def _resolve_string_decoders(self, p_code: str) -> str:
     mod_dirty = False
     changed_any = False
     converged = False
+    ev_fn = self.ASTEval(max_ops=500000)
+    call_eval = self.ASTEval(max_ops=200000)
     for _pass in range(3):
         if cached_env is not None and env_exhausted:
             env = cached_env
@@ -342,7 +356,10 @@ def _resolve_string_decoders(self, p_code: str) -> str:
                         inner_env = dict(env)
                         for a in fn_args:
                             inner_env[a] = None
-                        ev_fn = self.ASTEval(max_ops=500000)
+                        ev_fn.ops_count = 0
+                        ev_fn.captured_payloads.clear()
+                        ev_fn.module_env = {}
+                        ev_fn.current_env = {}
                         ev_fn.exec_body(fn_body, inner_env)
                         self._count_ops(ev_fn)
                         if ev_fn.ops_count > ev_fn.max_ops:
@@ -386,6 +403,15 @@ def _resolve_string_decoders(self, p_code: str) -> str:
         owner = self
         replaced = [0]
         drop_hits = [0]
+        _cy_tr = _CY_TRANSFORM
+        _gv_tr = Transform.generic_visit
+        _Name = ast.Name
+        _Attr = ast.Attribute
+        _Const = ast.Constant
+        _List = ast.List
+        _Load = ast.Load
+        _type = type
+        _ce = call_eval
 
         class DecTrans(Transform):
 
@@ -403,52 +429,64 @@ def _resolve_string_decoders(self, p_code: str) -> str:
             def visit_FunctionDef(self, node):
                 prev_fn = self.curr_fn
                 self.curr_fn = node.name
-                self.generic_visit(node)
+                if _cy_tr is not None:
+                    _cy_tr(self, node, DecTrans._handlers, False, False, _gv_tr)
+                else:
+                    self.generic_visit(node)
                 self.curr_fn = prev_fn
                 return node
 
             def visit_Assign(self, node):
-                self.generic_visit(node)
-                if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                if _cy_tr is not None:
+                    _cy_tr(self, node, DecTrans._handlers, False, False, _gv_tr)
+                else:
+                    self.generic_visit(node)
+                if len(node.targets) == 1 and _type(node.targets[0]) is _Name:
                     vname = node.targets[0].id
                     target_env = sub_envs.get(self.curr_fn) if self.curr_fn and self.curr_fn in sub_envs else env
                     if target_env and vname in target_env:
                         val = target_env[vname]
-                        if isinstance(val, (str, int, float, bool)):
-                            if not (isinstance(node.value, ast.Constant) and node.value.value == val):
+                        tv = _type(val)
+                        if tv is str or tv is int or tv is float or tv is bool:
+                            if not (_type(node.value) is _Const and node.value.value == val):
                                 replaced[0] += 1
                                 self._mark_dirty()
-                                node.value = ast.Constant(value=val)
-                        elif isinstance(val, bytes):
+                                node.value = _Const(value=val)
+                        elif tv is bytes:
                             try:
                                 s_val = val.decode('utf-8')
-                                if not (isinstance(node.value, ast.Constant) and node.value.value == s_val):
+                                if not (_type(node.value) is _Const and node.value.value == s_val):
                                     replaced[0] += 1
                                     self._mark_dirty()
-                                    node.value = ast.Constant(value=s_val)
+                                    node.value = _Const(value=s_val)
                             except Exception:
                                 pass
-                        elif isinstance(val, list) and len(val) <= 10 and all((isinstance(x, str) for x in val)):
-                            if not isinstance(node.value, ast.List):
+                        elif tv is list and len(val) <= 10 and all((_type(x) is str for x in val)):
+                            if _type(node.value) is not _List:
                                 replaced[0] += 1
                                 self._mark_dirty()
-                                node.value = ast.List(elts=[ast.Constant(value=x) for x in val], ctx=ast.Load())
+                                node.value = _List(elts=[_Const(value=x) for x in val], ctx=_Load())
                 return node
 
             def visit_Call(self, node):
-                self.generic_visit(node)
-                fn_name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ''
+                if _cy_tr is not None:
+                    _cy_tr(self, node, DecTrans._handlers, False, False, _gv_tr)
+                else:
+                    self.generic_visit(node)
+                tf = _type(node.func)
+                fn_name = node.func.id if tf is _Name else node.func.attr if tf is _Attr else ''
                 if fn_name in candidate_decoders and fn_name not in exhausted_calls:
                     try:
                         args_vals = []
                         valid = True
                         active_env = sub_envs.get(self.curr_fn) or env
                         for a in node.args:
-                            if isinstance(a, ast.Constant):
+                            ta = _type(a)
+                            if ta is _Const:
                                 args_vals.append(a.value)
-                            elif isinstance(a, ast.Name) and a.id in active_env:
+                            elif ta is _Name and a.id in active_env:
                                 args_vals.append(active_env[a.id])
-                            elif isinstance(a, ast.List) and all((isinstance(e, ast.Constant) for e in a.elts)):
+                            elif ta is _List and all((_type(e) is _Const for e in a.elts)):
                                 args_vals.append([e.value for e in a.elts])
                             else:
                                 valid = False
@@ -456,54 +494,60 @@ def _resolve_string_decoders(self, p_code: str) -> str:
                         if valid:
                             inst_obj, fn_tuple = candidate_decoders[fn_name]
                             _, fn_args_decl, fn_body = fn_tuple
-                            call_args = list(args_vals)
+                            call_args = args_vals
                             if inst_obj is not None and fn_args_decl and (fn_args_decl[0] in ('self', 'cls')):
                                 call_args = [inst_obj] + call_args
                             if len(call_args) == len(fn_args_decl):
-                                fn_env = dict(env)
+                                fn_env = env.copy()
                                 if inst_obj is not None:
                                     fn_env.update(inst_obj._cls_env)
                                 for aname, aval in zip(fn_args_decl, call_args):
                                     fn_env[aname] = aval
-                                call_eval = owner.ASTEval(max_ops=200000)
-                                res = call_eval.exec_body(fn_body, fn_env)
-                                owner._count_ops(call_eval)
-                                if call_eval.ops_count > call_eval.max_ops and res is None:
+                                _ce.ops_count = 0
+                                _ce.captured_payloads.clear()
+                                _ce.module_env = {}
+                                _ce.current_env = {}
+                                res = _ce.exec_body(fn_body, fn_env)
+                                owner._count_ops(_ce)
+                                if _ce.ops_count > _ce.max_ops and res is None:
                                     exhausted_calls.add(fn_name)
-                                if fn_name in crypto_decoders and isinstance(res, (str, bytes)) and len(res) >= 6 and node.args:
+                                tr = _type(res)
+                                if (tr is str or tr is bytes) and fn_name in crypto_decoders and len(res) >= 6 and node.args:
                                     a0 = node.args[0]
-                                    if isinstance(a0, ast.Constant) and isinstance(a0.value, (str, bytes)) and len(a0.value) >= 12:
+                                    ta0 = _type(a0)
+                                    if ta0 is _Const and (_type(a0.value) is str or _type(a0.value) is bytes) and len(a0.value) >= 12:
                                         h_in = _ascii_entropy(a0.value)
                                         if h_in >= 3.8 and h_in - _ascii_entropy(res) >= 0.35:
                                             drop_hits[0] += 1
-                                    elif isinstance(a0, ast.List) and len(a0.elts) >= 8 and all((isinstance(e, ast.Constant) and isinstance(e.value, int) for e in a0.elts)):
+                                    elif ta0 is _List and len(a0.elts) >= 8 and all((_type(e) is _Const and _type(e.value) is int for e in a0.elts)):
                                         if _ascii_entropy(res) <= 4.5:
                                             drop_hits[0] += 1
-                                if isinstance(res, str):
+                                if tr is str:
                                     replaced[0] += 1
                                     self._mark_dirty()
-                                    return ast.Constant(value=res)
-                                elif isinstance(res, bytes):
+                                    return _Const(value=res)
+                                elif tr is bytes:
                                     try:
                                         s_res = res.decode('utf-8')
                                         replaced[0] += 1
                                         self._mark_dirty()
-                                        return ast.Constant(value=s_res)
+                                        return _Const(value=s_res)
                                     except Exception:
                                         replaced[0] += 1
                                         self._mark_dirty()
-                                        return ast.Constant(value=res)
+                                        return _Const(value=res)
                     except Exception:
                         pass
                 return node
 
             def visit_Name(self, node):
-                if isinstance(node.ctx, ast.Load) and node.id in const_aliases:
+                if _type(node.ctx) is _Load and node.id in const_aliases:
                     val = const_aliases[node.id]
-                    if isinstance(val, (str, int, float, bool, bytes)):
+                    tv = _type(val)
+                    if tv is str or tv is int or tv is float or tv is bool or tv is bytes:
                         replaced[0] += 1
                         self._mark_dirty()
-                        return ast.Constant(value=val)
+                        return _Const(value=val)
                 return node
         transformer = DecTrans()
         clean_p_tree = transformer.visit(p_tree)
@@ -542,16 +586,19 @@ def _resolve_string_decoders(self, p_code: str) -> str:
 def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=None) -> List[Tuple[str, str]]:
     self._deobf_bins = []
     self._unpacked_dec_meta = {}
+    self._unpacked_resolved_map = {}
     self._last_payload_dec_meta = {}
+    self._last_payload_trees = {}
     extracted = []
     if not code_str:
         return extracted
-    try:
-        original = ast.parse(code_str)
-    except Exception:
-        if tree is None:
+    if tree is not None:
+        original = tree
+    else:
+        try:
+            original = ast.parse(code_str)
+        except Exception:
             return extracted
-        original = None
     rec_layers = self._unpack_recursive_payloads(code_str, tree=original) if original is not None else ()
     if rec_layers:
         for idx, item in enumerate(rec_layers, 1):
@@ -637,6 +684,8 @@ def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=
     for val in str_vars.values():
         if val not in all_candidates and len(val) > 40:
             all_candidates.append(val)
+    _dex_hdr = b'dex\n'
+    _elf_hdr = b'\x7fELF'
     for s in all_candidates:
         s_clean = s.strip()
         is_joined = s in joined_set
@@ -713,7 +762,7 @@ def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=
                         sample = raw[:2048]
                         for offset in range(0, min(30, len(sample) - key_len)):
                             key = sample[offset:offset + key_len]
-                            if not key or all(b == 0 for b in key):
+                            if not key or not any(key):
                                 continue
                             try:
                                 xored = _xor_apply(raw, key)
@@ -727,7 +776,7 @@ def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=
                                 for bh in probe_bytes(check_b, allow_assets=False, allow_kpa=False):
                                     if not bh['spoof'] and bh['kind'] in ('dex', 'elf'):
                                         self._deobf_bins.append((bh['kind'], bh['data'], True))
-                                if check_b.startswith(bytes.fromhex('6465780a')) or check_b.startswith(bytes.fromhex('7f454c46')) or b'\x00' in check_b:
+                                if check_b.startswith(_dex_hdr) or check_b.startswith(_elf_hdr) or b'\x00' in check_b:
                                     continue
                                 d_txt = check_b.decode('utf-8', errors='ignore')
                                 if '\x00' not in d_txt and any((kw in d_txt for kw in ['import ', 'def ', 'class ', 'return ', 'self', 'requests', 'socket', 'http', 'urllib', 'open(', 'exec(', 'compile('])):
@@ -747,6 +796,11 @@ def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=
         stages = item[2] if len(item) > 2 else 1
         if '\x00' in payload:
             continue
+        mapped_p = self._unpacked_resolved_map.get(payload)
+        if mapped_p is not None:
+            if mapped_p != payload:
+                stages += 1
+            payload = mapped_p
         rec_meta = self._unpacked_dec_meta.get(payload)
         d_tree = None
         d_unp = False
@@ -770,6 +824,7 @@ def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=
             try:
                 if d_unp and d_tree is not None:
                     pretty = p_strip
+                    p_tree = d_tree
                 else:
                     p_tree = d_tree if d_tree is not None else ast.parse(p_strip)
                     pretty = ast.unparse(p_tree)
@@ -777,6 +832,7 @@ def _extract_deobfuscated_payloads(self, code_str: str, tree: Optional[ast.AST]=
                     seen.add(pretty)
                     unique.append((title, pretty))
                     self._last_payload_dec_meta[pretty] = (d_drops, d_cfolds, d_conv)
+                    self._last_payload_trees[pretty] = p_tree
                     if stages > max_stages:
                         max_stages = stages
             except Exception:
@@ -870,7 +926,96 @@ def _is_safe_imp(cls, node: ast.AST) -> bool:
 def _is_known_binary_asset(val: Any) -> bool:
     return is_binary_asset(val)
 
-def _analyze_obfuscation(self, code_str: str, tree: Optional[ast.AST]=None, asset_node_keys=None) -> Tuple[float, str, float, int]:
+def _blank_code_spans(code_str: str, tree: ast.AST, asset_node_keys) -> Optional[str]:
+    spans = []
+    lines = code_str.splitlines(True)
+    if not lines:
+        return ''
+    line_offs = [0]
+    acc = 0
+    for ln in lines:
+        acc += len(ln)
+        line_offs.append(acc)
+    n_lines = len(lines)
+    _Const = ast.Constant
+    _List = ast.List
+    _Tuple = ast.Tuple
+    _type = type
+    _str = str
+    _bytes = bytes
+    _inst = isinstance
+    def _add_span(node, keep_chars):
+        ln = getattr(node, 'lineno', None)
+        col = getattr(node, 'col_offset', None)
+        eln = getattr(node, 'end_lineno', None)
+        ecol = getattr(node, 'end_col_offset', None)
+        if ln is None or col is None or eln is None or ecol is None or ln < 1 or eln > n_lines:
+            return False
+        s_line = lines[ln - 1].encode('utf-8')
+        e_line = lines[eln - 1].encode('utf-8')
+        s_char = len(s_line[:col].decode('utf-8', 'ignore'))
+        e_char = len(e_line[:ecol].decode('utf-8', 'ignore'))
+        a = line_offs[ln - 1] + s_char
+        b = line_offs[eln - 1] + e_char
+        if b > a:
+            spans.append((a, b, keep_chars))
+        return True
+    stack = [tree]
+    pop = stack.pop
+    app = stack.append
+    _AST = ast.AST
+    _list = list
+    _skip = (ast.Load, ast.Store, ast.Del)
+    while stack:
+        node = pop()
+        tn = _type(node)
+        if tn is _Const:
+            val = node.value
+            tv = _type(val)
+            if tv is _str or tv is _bytes:
+                val_s = val.decode('utf-8', 'ignore') if tv is _bytes else val
+                if len(val_s) > 40 or not val_s.isascii() or _node_span(node) in asset_node_keys or _is_known_binary_asset(val):
+                    if not _add_span(node, "''"):
+                        return None
+            continue
+        if tn is _List:
+            if _node_span(node) in asset_node_keys:
+                if not _add_span(node, '[]'):
+                    return None
+                continue
+        elif tn is _Tuple:
+            if _node_span(node) in asset_node_keys:
+                if not _add_span(node, '()'):
+                    return None
+                continue
+        d = node.__dict__
+        for key in node._fields:
+            value = d.get(key)
+            if value is None:
+                continue
+            tv = _type(value)
+            if tv is _list:
+                for ch in value:
+                    tc = _type(ch)
+                    if tc not in _skip and _inst(ch, _AST):
+                        app(ch)
+            elif tv not in _skip and _inst(value, _AST):
+                app(value)
+    if not spans:
+        return code_str
+    spans.sort()
+    parts = []
+    pos = 0
+    for a, b, rep in spans:
+        if a < pos:
+            continue
+        parts.append(code_str[pos:a])
+        parts.append(rep)
+        pos = b
+    parts.append(code_str[pos:])
+    return ''.join(parts)
+
+def _analyze_obfuscation(self, code_str: str, tree: Optional[ast.AST]=None, asset_node_keys=None, tree_aligned: bool=True) -> Tuple[float, str, float, int]:
     if not code_str:
         return (0.0, 'NORMAL', 0.0, 0)
     if tree is None:
@@ -892,30 +1037,37 @@ def _analyze_obfuscation(self, code_str: str, tree: Optional[ast.AST]=None, asse
         except Exception:
             asset_node_keys = set()
 
-    class LiteralClean(CopyVisitor):
+    clean_text = None
+    if tree_aligned:
+        try:
+            clean_text = _blank_code_spans(code_str, tree, asset_node_keys)
+        except Exception:
+            clean_text = None
+    if clean_text is None:
+        class LiteralClean(CopyVisitor):
 
-        def visit_Constant(self, node):
-            if isinstance(node.value, (str, bytes)):
-                val = node.value
-                val_s = val.decode('utf-8', 'ignore') if isinstance(val, bytes) else val
-                if len(val_s) > 40 or not val_s.isascii() or _node_span(node) in asset_node_keys or _is_known_binary_asset(node.value):
-                    return ast.Constant(value='')
-            return node
+            def visit_Constant(self, node):
+                if isinstance(node.value, (str, bytes)):
+                    val = node.value
+                    val_s = val.decode('utf-8', 'ignore') if isinstance(val, bytes) else val
+                    if len(val_s) > 40 or not val_s.isascii() or _node_span(node) in asset_node_keys or _is_known_binary_asset(node.value):
+                        return ast.Constant(value='')
+                return node
 
-        def visit_List(self, node):
-            if _node_span(node) in asset_node_keys:
-                return ast.List(elts=[], ctx=ast.Load())
-            return self.generic_visit(node)
+            def visit_List(self, node):
+                if _node_span(node) in asset_node_keys:
+                    return ast.List(elts=[], ctx=ast.Load())
+                return self.generic_visit(node)
 
-        def visit_Tuple(self, node):
-            if _node_span(node) in asset_node_keys:
-                return ast.Tuple(elts=[], ctx=ast.Load())
-            return self.generic_visit(node)
-    try:
-        norm_tree = LiteralClean().visit(tree)
-        clean_text = ast.unparse(norm_tree)
-    except Exception:
-        clean_text = code_str
+            def visit_Tuple(self, node):
+                if _node_span(node) in asset_node_keys:
+                    return ast.Tuple(elts=[], ctx=ast.Load())
+                return self.generic_visit(node)
+        try:
+            norm_tree = LiteralClean().visit(tree)
+            clean_text = ast.unparse(norm_tree)
+        except Exception:
+            clean_text = code_str
     ascii_only = clean_text.encode('ascii', 'ignore').translate(None, b' \t\r\n\v\f\x1c\x1d\x1e\x1f').decode('ascii')
     length = len(ascii_only)
     native_entropy = calc_entropy(ascii_only)
@@ -932,56 +1084,65 @@ def _analyze_obfuscation(self, code_str: str, tree: Optional[ast.AST]=None, asse
     nodes_count = 0
     asset_child_nodes = 0
     identifiers = []
+    _List = ast.List
+    _Tuple = ast.Tuple
+    _Name = ast.Name
+    _Attr = ast.Attribute
+    _Func = ast.FunctionDef
+    _AFunc = ast.AsyncFunctionDef
+    _Cls = ast.ClassDef
+    _Arg = ast.arg
+    _Call = ast.Call
+    _Slice = getattr(ast, 'Slice', None)
+    _Unary = ast.UnaryOp
+    _USub = ast.USub
+    _Lambda = ast.Lambda
+    _Const = ast.Constant
+    _type = type
+    _str = str
+    _bytes = bytes
+    _mangled_re = self.MANGLED_VAR_REGEX.match
+    _dyn_names = frozenset(('eval', 'exec', 'compile'))
+    _dec_attrs = frozenset(('b64decode', 'decompress', 'unhexlify', 'b85decode', 'a85decode', 'b32decode'))
+    _chr_fns = frozenset(('chr', 'ord', 'unichr', 'fromhex', 'unhexlify'))
+    _dyn_attrs = frozenset(('exec', 'eval', 'compile', '__import__'))
     for node in walk(tree):
         nodes_count += 1
-        if isinstance(node, (ast.List, ast.Tuple)) and _node_span(node) in asset_node_keys:
-            asset_child_nodes += len(node.elts)
-        if isinstance(node, ast.Name):
+        tn = _type(node)
+        if tn is _Name:
+            nid = node.id
             total_vars += 1
-            identifiers.append(node.id)
-            if self.MANGLED_VAR_REGEX.match(node.id):
+            identifiers.append(nid)
+            if _mangled_re(nid):
                 mangled_vars += 1
-            if node.id in ('eval', 'exec', 'compile'):
+            if nid in _dyn_names:
                 dynamic_exec += 1
-        elif isinstance(node, ast.Attribute):
-            identifiers.append(node.attr)
-            if node.attr in ('b64decode', 'decompress', 'unhexlify', 'b85decode', 'a85decode', 'b32decode'):
+        elif tn is _Attr:
+            attr = node.attr
+            identifiers.append(attr)
+            if attr in _dec_attrs:
                 dynamic_imports += 1
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            identifiers.append(node.name)
-        elif isinstance(node, ast.arg):
-            identifiers.append(node.arg)
-        elif isinstance(node, ast.Call):
-            fn = ''
-            if isinstance(node.func, ast.Name):
-                fn = node.func.id
-            elif isinstance(node.func, ast.Attribute):
-                fn = node.func.attr
-            if fn in ('chr', 'ord', 'unichr', 'fromhex', 'unhexlify'):
+        elif tn is _Call:
+            nf = node.func
+            tf = _type(nf)
+            fn = nf.id if tf is _Name else (nf.attr if tf is _Attr else '')
+            if fn in _chr_fns:
                 chr_ord_count += 1
-            elif fn in ('__import__', 'import_module'):
+            elif fn == '__import__' or fn == 'import_module':
                 if not self._is_safe_imp(node):
                     dynamic_imports += 1
                     dynamic_exec += 1
             elif fn == 'getattr' and len(node.args) >= 2:
                 attr_arg = node.args[1]
-                if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
-                    if attr_arg.value in ('exec', 'eval', 'compile', '__import__'):
-                        dynamic_exec += 2
-        elif hasattr(ast, 'Slice') and isinstance(node, ast.Slice):
-            if isinstance(getattr(node, 'step', None), ast.UnaryOp) and isinstance(node.step.op, ast.USub):
-                reverse_slices += 1
-            elif isinstance(getattr(node, 'step', None), ast.Constant) and node.step.value == -1:
-                reverse_slices += 1
-        elif isinstance(node, ast.Lambda):
-            for child in ast.walk(node.body):
-                if isinstance(child, ast.Lambda):
-                    nested_lambdas += 1
-        elif isinstance(node, ast.Constant):
-            if _node_span(node) in asset_node_keys or self._is_known_binary_asset(node.value):
-                continue
-            if isinstance(node.value, str):
-                v_s = node.value.strip()
+                if _type(attr_arg) is _Const and _type(attr_arg.value) is _str and attr_arg.value in _dyn_attrs:
+                    dynamic_exec += 2
+        elif tn is _Const:
+            val = node.value
+            tv = _type(val)
+            if tv is _str:
+                if _node_span(node) in asset_node_keys or self._is_known_binary_asset(val):
+                    continue
+                v_s = val.strip()
                 if len(v_s) >= 32:
                     n_lit = len(v_s)
                     f_lit = {}
@@ -994,17 +1155,36 @@ def _analyze_obfuscation(self, code_str: str, tree: Optional[ast.AST]=None, asse
                     hex_blobs += 1
                 elif len(v_s) >= 40 and self.RE_HEX_LONG.match(v_s):
                     hex_blobs += 1
-            elif isinstance(node.value, bytes):
-                if len(node.value) >= 32:
-                    n_bytes = len(node.value)
+            elif tv is _bytes:
+                if _node_span(node) in asset_node_keys or self._is_known_binary_asset(val):
+                    continue
+                n_bytes = len(val)
+                if n_bytes >= 32:
                     f_bytes = {}
-                    for b_val in node.value:
+                    for b_val in val:
                         f_bytes[b_val] = f_bytes.get(b_val, 0) + 1
                     byte_ent = sum((-(c / n_bytes) * math.log2(c / n_bytes) for c in f_bytes.values()))
                     if byte_ent >= 5.9:
                         high_entropy_literals += 1
-                if len(node.value) > 60:
+                if n_bytes > 60:
                     hex_blobs += 1
+        elif tn is _List or tn is _Tuple:
+            if _node_span(node) in asset_node_keys:
+                asset_child_nodes += len(node.elts)
+        elif tn is _Func or tn is _AFunc or tn is _Cls:
+            identifiers.append(node.name)
+        elif tn is _Arg:
+            identifiers.append(node.arg)
+        elif _Slice is not None and tn is _Slice:
+            st = getattr(node, 'step', None)
+            if _type(st) is _Unary and _type(st.op) is _USub:
+                reverse_slices += 1
+            elif _type(st) is _Const and st.value == -1:
+                reverse_slices += 1
+        elif tn is _Lambda:
+            for child in walk(node.body):
+                if _type(child) is _Lambda:
+                    nested_lambdas += 1
     id_text = ''.join(identifiers)
     id_entropy = 0.0
     if id_text:

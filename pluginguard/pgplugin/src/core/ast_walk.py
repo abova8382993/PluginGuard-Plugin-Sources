@@ -6,6 +6,7 @@ _CY_WALK = _ae.cy_walk if _ae._AST_ENGINE_INFO.get('native_loaded') and hasattr(
 _CY_CHILDREN = _ae.cy_iter_children if _ae._AST_ENGINE_INFO.get('native_loaded') and hasattr(_ae, 'cy_iter_children') else None
 _CY_TRANSFORM = _ae.cy_transform_visit if _ae._AST_ENGINE_INFO.get('native_loaded') and hasattr(_ae, 'cy_transform_visit') else None
 _CY_COPY = _ae.cy_copy_visit if _ae._AST_ENGINE_INFO.get('native_loaded') and hasattr(_ae, 'cy_copy_visit') else None
+_CY_VISIT_RO = _ae.cy_visit_ro if _ae._AST_ENGINE_INFO.get('native_loaded') and hasattr(_ae, 'cy_visit_ro') else None
 
 
 def walk(node):
@@ -120,3 +121,53 @@ class Transform(NodeTransformer):
                 elif new is not value:
                     setattr(node, key, new)
         return node
+
+
+class FastVisitor(NodeTransformer):
+    def __init_subclass__(cls):
+        cls._handlers = {}
+
+    def visit(self, node):
+        cls = type(node)
+        self_cls = type(self)
+        handler = self_cls._handlers.get(cls)
+        if handler is None:
+            handler = getattr(self_cls, 'visit_' + cls.__name__, self_cls.generic_visit)
+            self_cls._handlers[cls] = handler
+        return handler(self, node)
+
+    def generic_visit(self, node):
+        self_cls = type(self)
+        if _CY_VISIT_RO is not None:
+            _CY_VISIT_RO(self, node, self_cls._handlers, self_cls.generic_visit)
+            return
+        handlers = self_cls._handlers
+        gv = self_cls.generic_visit
+        _AST = AST
+        _list = list
+        _type = type
+        _inst = isinstance
+        _skip = _SKIP_CTX
+        d = node.__dict__
+        for key in node._fields:
+            value = d.get(key)
+            if value is None:
+                continue
+            tv = _type(value)
+            if tv is _list:
+                for child in value:
+                    tc = _type(child)
+                    if tc in _skip:
+                        continue
+                    if _inst(child, _AST):
+                        h = handlers.get(tc)
+                        if h is None:
+                            h = getattr(self_cls, 'visit_' + tc.__name__, gv)
+                            handlers[tc] = h
+                        h(self, child)
+            elif tv not in _skip and _inst(value, _AST):
+                h = handlers.get(tv)
+                if h is None:
+                    h = getattr(self_cls, 'visit_' + tv.__name__, gv)
+                    handlers[tv] = h
+                h(self, value)
